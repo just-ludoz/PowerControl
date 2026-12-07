@@ -1,23 +1,32 @@
 """
-PowerControl 2.0 - Monitor hardware per Windows / Hardware monitor for Windows.
+PowerControl 3.0 - Monitor hardware + overclock GPU e ventole per Windows
+Hardware monitor + GPU overclock / fan control for Windows.
 
-SOLO MONITORAGGIO: nessun overclock, nessuna modifica a clock, voltaggi,
-limiti di potenza o piani di alimentazione. L'app legge soltanto.
-MONITORING ONLY: no overclocking, nothing is ever written to the hardware.
+Novita' 3.0 / What's new
+  - Menu OVERCLOCK (GPU NVIDIA via NVML): power limit, offset clock core e memoria,
+    ventole manuali o con CURVA personalizzata, profili salvabili, reset sicuro.
+    Protezioni: conferma prima di applicare, minimo ventola in base alla temperatura,
+    ripristino automatico all'uscita e in caso di temperatura critica.
+  - Limite stato massimo CPU (powercfg) per ridurre calore e consumi.
+  - Pagina SENSORI: tutti i sensori di LibreHardwareMonitor con min / max / media.
+  - Monitoraggio migliorato: min/max/media di temperature e carichi, temperatura per core,
+    hotspot e VRAM GPU, temperatura dischi e scheda madre, ventole (RPM), frequenza CPU reale,
+    carico per motore GPU (3D, Compute, Copy, Video...).
 
-Funzioni / Features
-  - CPU: carico totale e per core, frequenza, temperatura*, potenza*
-  - GPU NVIDIA (nvidia-smi) e AMD / Intel (contatori Windows + sensori*)
-  - RAM, file di paging, processi piu' pesanti
-  - Dischi, rete, batteria
-  - FPS in gioco (richiede PresentMon, opzionale), 1% low, frame time
-  - Overlay sempre in primo piano, registrazione CSV, avvisi temperatura
-  - Italiano / English
+Funzioni gia' presenti / Existing features
+  - CPU, GPU NVIDIA (nvidia-smi) e AMD / Intel (contatori Windows + sensori*)
+  - RAM, file di paging, processi piu' pesanti, dischi, rete, batteria
+  - FPS in gioco (PresentMon opzionale), 1% low, frame time
+  - Overlay sempre in primo piano, registrazione CSV, avvisi temperatura, IT / EN
 
-  * La temperatura CPU e i sensori AMD/Intel GPU richiedono che
+  * Temperature CPU, sensori AMD/Intel GPU, ventole e dischi richiedono che
     LibreHardwareMonitor sia in esecuzione (come amministratore).
 
+ATTENZIONE: l'overclock puo' causare instabilita' e danni all'hardware. Uso a proprio rischio.
+WARNING: overclocking can cause instability and hardware damage. Use at your own risk.
+
 Dipendenze / Requirements:  pip install psutil
+Overclock: GPU NVIDIA con driver recente (nvml.dll) + avvio come amministratore.
 Licenza / License: MIT
 """
 import collections
@@ -39,18 +48,22 @@ from tkinter import messagebox
 import psutil
 
 APP_NAME = "PowerControl"
-APP_VERSION = "2.0"
+APP_VERSION = "3.0"
 BASE = os.path.dirname(sys.executable if getattr(sys, "frozen", False) else os.path.abspath(__file__))
 SETTINGS_FILE = os.path.join(BASE, "settings.json")
 LOG_DIR = os.path.join(BASE, "logs")
 IS_WIN = platform.system() == "Windows"
 NO_WINDOW = 0x08000000 if IS_WIN else 0
 
-CPU_TEMP_WARN = 90   # gradi C: solo avviso visivo
+CPU_TEMP_WARN = 90   # gradi C: avviso visivo
 GPU_TEMP_WARN = 85
+GPU_TEMP_CRIT = 92   # con overclock attivo: ripristino automatico dei valori
 
 LUID_RE = re.compile(r"luid_(0x[0-9a-fA-F]+_0x[0-9a-fA-F]+)")
 ENG_RE = re.compile(r"engtype_([A-Za-z0-9]+)")
+CORE_RE = re.compile(r"core #(\d+)")
+
+DEFAULT_CURVE = [(40, 30), (55, 40), (65, 55), (75, 75), (85, 100)]
 
 # ------------------------------------------------------------------ tema
 C = dict(bg="#070b14", panel="#0e1524", panel2="#0a101d", line="#1d2a45",
@@ -65,20 +78,22 @@ F_BIG = ("Segoe UI Semibold", 20)
 # ------------------------------------------------------------------ lingue
 TR = {
     "it": {
-        "app_sub": "MONITOR HARDWARE  //  SOLO MONITORAGGIO",
+        "app_sub": "MONITOR HARDWARE  //  OVERCLOCK & VENTOLE",
         "nav_dash": "Panoramica", "nav_cpu": "CPU", "nav_gpu": "GPU", "nav_ram": "Memoria",
-        "nav_io": "Dischi e rete", "nav_fps": "Gioco / FPS",
+        "nav_io": "Dischi e rete", "nav_fps": "Gioco / FPS", "nav_sens": "Sensori",
+        "nav_oc": "Overclock",
         "overlay": "Overlay", "rec": "REC", "admin": "Avvia come admin", "admin_ok": "ADMIN",
         "cpu_load": "Carico CPU", "gpu_load": "Carico GPU", "ram_usage": "RAM", "vram": "VRAM",
         "temps": "Temperature", "loads": "Carichi", "details": "Dettagli",
         "name": "Nome", "cores": "Core / Thread", "freq": "Frequenza", "load": "Carico",
         "temp": "Temperatura", "power": "Potenza", "uptime": "Uptime", "processes": "Processi",
-        "per_core": "Utilizzo per core", "top_cpu": "Processi piu' pesanti (CPU)",
+        "per_core": "Utilizzo e temperatura per core", "top_cpu": "Processi piu' pesanti (CPU)",
         "top_mem": "Processi piu' pesanti (RAM)", "driver": "Driver",
         "clock_core": "Clock core", "clock_mem": "Clock memoria", "fan": "Ventola",
         "vram_used": "VRAM usata", "no_gpu": "Nessuna GPU rilevata",
-        "gpu_hint": "Per temperatura, clock e potenza delle GPU AMD/Intel e per la temperatura CPU "
-                    "avvia LibreHardwareMonitor come amministratore: PowerControl lo leggera' da solo.",
+        "gpu_hint": "Per temperatura, clock e potenza delle GPU AMD/Intel, per la temperatura CPU, "
+                    "le ventole e i dischi avvia LibreHardwareMonitor come amministratore: "
+                    "PowerControl lo leggera' da solo.",
         "ram_used": "In uso", "ram_free": "Disponibile", "ram_total": "Totale", "swap": "File di paging",
         "disks": "Dischi", "disk_rw": "Lettura / Scrittura disco", "net": "Rete (download / upload)",
         "battery": "Batteria", "charging": "in carica", "on_batt": "a batteria",
@@ -93,23 +108,70 @@ TR = {
         "fps_wait": "In attesa di un'app 3D in esecuzione... (servono i permessi di amministratore)",
         "fps_error": "Errore PresentMon: ",
         "alert_cpu": "ATTENZIONE: temperatura CPU alta", "alert_gpu": "ATTENZIONE: temperatura GPU alta",
+        "alert_crit": "TEMPERATURA CRITICA: overclock ripristinato",
         "rec_saved": "Registrazione salvata in:\n", "none": "n/d",
+        # monitoraggio esteso
+        "hotspot": "GPU hotspot", "memjunc": "Temp. VRAM", "disk_temp": "Temp. disco",
+        "fan_rpm": "Ventole (max)", "mobo_temp": "Scheda madre", "engines": "Motori GPU",
+        "stat_temp": "Temp. min/max/media", "stat_load": "Carico min/max/media",
+        "stat_power": "Potenza min/max/media",
+        # sensori
+        "sensors": "Tutti i sensori", "sens_name": "Sensore", "sens_type": "Tipo",
+        "sens_val": "Valore", "sens_min": "Min", "sens_max": "Max", "sens_avg": "Media",
+        "sens_reset": "Azzera min/max/media",
+        "sens_none": "Nessun sensore disponibile. Avvia LibreHardwareMonitor come amministratore "
+                     "e tienilo aperto: PowerControl leggera' tutti i suoi sensori.",
+        "src_lhm": "Sorgente: LibreHardwareMonitor", "src_acpi": "Sorgente: ACPI (solo temperatura)",
+        "src_none": "Sorgente: nessuna",
+        # overclock
+        "oc_warn": "ATTENZIONE: l'overclock puo' causare instabilita', crash e, in casi estremi, danni "
+                   "all'hardware e decadimento della garanzia. Procedi a piccoli passi (es. +25 MHz), "
+                   "controlla le temperature e usalo a tuo rischio. Se l'app si chiude in modo anomalo "
+                   "la ventola puo' restare in manuale: riavvia PowerControl e premi Ripristina.",
+        "oc_need_admin": "Servono i permessi di amministratore per modificare clock, potenza e ventole. "
+                         "Usa il pulsante 'Avvia come admin'.",
+        "oc_no_nvml": "Overclock non disponibile: serve una GPU NVIDIA con driver recente (nvml.dll). ",
+        "oc_ready": "Overclock pronto (NVIDIA NVML). ",
+        "oc_gpu": "GPU NVIDIA", "oc_power": "Limite di potenza (W)",
+        "oc_core": "Offset clock core (MHz)", "oc_mem": "Offset clock memoria (MHz)",
+        "oc_fan": "Ventole GPU", "oc_fan_auto": "Automatico (driver)", "oc_fan_manual": "Manuale",
+        "oc_fan_curve": "Curva", "oc_fan_pct": "Velocita' manuale (%)",
+        "oc_curve": "Curva ventola:  temperatura (C)  ->  velocita' (%)",
+        "oc_apply": "Applica", "oc_reset": "Ripristina tutto", "oc_confirm": "Applicare queste impostazioni?",
+        "oc_applied": "Impostazioni applicate.", "oc_reset_done": "Valori di fabbrica ripristinati.",
+        "oc_profile_load": "Carica profilo", "oc_profile_save": "Salva profilo",
+        "oc_profile_loaded": "Profilo caricato: premi Applica per usarlo.",
+        "oc_profile_empty": "Profilo vuoto.", "oc_profile_saved": "Profilo salvato.",
+        "oc_reset_exit": "Ripristina i valori di fabbrica all'uscita",
+        "oc_cpu": "CPU", "oc_cpu_max": "Stato massimo processore (%)", "oc_cpu_apply": "Applica limite CPU",
+        "oc_cpu_note": "L'overclock della CPU (moltiplicatore/voltaggio) non si puo' controllare in modo "
+                       "sicuro da questa app: usa BIOS/UEFI, Intel XTU o AMD Ryzen Master. Qui puoi solo "
+                       "limitare lo stato massimo del processore (riduce calore e consumi).",
+        "oc_sysfans": "Ventole di sistema (sola lettura)",
+        "oc_sysfans_note": "Le ventole della scheda madre/CPU non sono controllabili da qui: usa BIOS/UEFI "
+                           "o il software del produttore.",
+        "oc_status": "Stato", "oc_error": "Errore: ", "oc_fan_err": "Controllo ventola disattivato: ",
+        "oc_none_applied": "nessuna modifica applicata", "oc_live": "Live",
+        "oc_conf_power": "Potenza", "oc_conf_core": "Offset core", "oc_conf_mem": "Offset memoria",
+        "oc_conf_fan": "Ventole",
     },
     "en": {
-        "app_sub": "HARDWARE MONITOR  //  MONITORING ONLY",
+        "app_sub": "HARDWARE MONITOR  //  OVERCLOCK & FANS",
         "nav_dash": "Overview", "nav_cpu": "CPU", "nav_gpu": "GPU", "nav_ram": "Memory",
-        "nav_io": "Storage & Network", "nav_fps": "Game / FPS",
+        "nav_io": "Storage & Network", "nav_fps": "Game / FPS", "nav_sens": "Sensors",
+        "nav_oc": "Overclock",
         "overlay": "Overlay", "rec": "REC", "admin": "Run as admin", "admin_ok": "ADMIN",
         "cpu_load": "CPU load", "gpu_load": "GPU load", "ram_usage": "RAM", "vram": "VRAM",
         "temps": "Temperatures", "loads": "Loads", "details": "Details",
         "name": "Name", "cores": "Cores / Threads", "freq": "Frequency", "load": "Load",
         "temp": "Temperature", "power": "Power", "uptime": "Uptime", "processes": "Processes",
-        "per_core": "Per-core usage", "top_cpu": "Top processes (CPU)",
+        "per_core": "Per-core usage and temperature", "top_cpu": "Top processes (CPU)",
         "top_mem": "Top processes (RAM)", "driver": "Driver",
         "clock_core": "Core clock", "clock_mem": "Memory clock", "fan": "Fan",
         "vram_used": "VRAM used", "no_gpu": "No GPU detected",
-        "gpu_hint": "For AMD/Intel GPU temperature, clocks and power, and for CPU temperature, "
-                    "run LibreHardwareMonitor as administrator: PowerControl will read it automatically.",
+        "gpu_hint": "For AMD/Intel GPU temperature, clocks and power, and for CPU temperature, fans "
+                    "and drives, run LibreHardwareMonitor as administrator: PowerControl will read "
+                    "it automatically.",
         "ram_used": "Used", "ram_free": "Available", "ram_total": "Total", "swap": "Page file",
         "disks": "Drives", "disk_rw": "Disk read / write", "net": "Network (download / upload)",
         "battery": "Battery", "charging": "charging", "on_batt": "on battery",
@@ -124,7 +186,49 @@ TR = {
         "fps_wait": "Waiting for a running 3D app... (administrator rights are required)",
         "fps_error": "PresentMon error: ",
         "alert_cpu": "WARNING: high CPU temperature", "alert_gpu": "WARNING: high GPU temperature",
+        "alert_crit": "CRITICAL TEMPERATURE: overclock reverted",
         "rec_saved": "Recording saved to:\n", "none": "n/a",
+        "hotspot": "GPU hotspot", "memjunc": "VRAM temp", "disk_temp": "Drive temp",
+        "fan_rpm": "Fans (max)", "mobo_temp": "Motherboard", "engines": "GPU engines",
+        "stat_temp": "Temp min/max/avg", "stat_load": "Load min/max/avg",
+        "stat_power": "Power min/max/avg",
+        "sensors": "All sensors", "sens_name": "Sensor", "sens_type": "Type",
+        "sens_val": "Value", "sens_min": "Min", "sens_max": "Max", "sens_avg": "Avg",
+        "sens_reset": "Reset min/max/avg",
+        "sens_none": "No sensors available. Run LibreHardwareMonitor as administrator and keep it "
+                     "open: PowerControl will read all of its sensors.",
+        "src_lhm": "Source: LibreHardwareMonitor", "src_acpi": "Source: ACPI (temperature only)",
+        "src_none": "Source: none",
+        "oc_warn": "WARNING: overclocking can cause instability, crashes and, in extreme cases, "
+                   "hardware damage and void your warranty. Go in small steps (e.g. +25 MHz), watch "
+                   "temperatures and use it at your own risk. If the app closes abnormally the fan "
+                   "may stay in manual mode: restart PowerControl and press Reset.",
+        "oc_need_admin": "Administrator rights are required to change clocks, power and fans. "
+                         "Use the 'Run as admin' button.",
+        "oc_no_nvml": "Overclock unavailable: an NVIDIA GPU with a recent driver (nvml.dll) is required. ",
+        "oc_ready": "Overclock ready (NVIDIA NVML). ",
+        "oc_gpu": "NVIDIA GPU", "oc_power": "Power limit (W)",
+        "oc_core": "Core clock offset (MHz)", "oc_mem": "Memory clock offset (MHz)",
+        "oc_fan": "GPU fans", "oc_fan_auto": "Automatic (driver)", "oc_fan_manual": "Manual",
+        "oc_fan_curve": "Curve", "oc_fan_pct": "Manual speed (%)",
+        "oc_curve": "Fan curve:  temperature (C)  ->  speed (%)",
+        "oc_apply": "Apply", "oc_reset": "Reset everything", "oc_confirm": "Apply these settings?",
+        "oc_applied": "Settings applied.", "oc_reset_done": "Factory values restored.",
+        "oc_profile_load": "Load profile", "oc_profile_save": "Save profile",
+        "oc_profile_loaded": "Profile loaded: press Apply to use it.",
+        "oc_profile_empty": "Empty profile.", "oc_profile_saved": "Profile saved.",
+        "oc_reset_exit": "Restore factory values on exit",
+        "oc_cpu": "CPU", "oc_cpu_max": "Maximum processor state (%)", "oc_cpu_apply": "Apply CPU limit",
+        "oc_cpu_note": "CPU overclocking (multiplier/voltage) cannot be controlled safely from this "
+                       "app: use BIOS/UEFI, Intel XTU or AMD Ryzen Master. Here you can only cap the "
+                       "maximum processor state (lowers heat and power).",
+        "oc_sysfans": "System fans (read only)",
+        "oc_sysfans_note": "Motherboard/CPU fans cannot be controlled from here: use BIOS/UEFI or the "
+                           "vendor software.",
+        "oc_status": "Status", "oc_error": "Error: ", "oc_fan_err": "Fan control disabled: ",
+        "oc_none_applied": "no changes applied", "oc_live": "Live",
+        "oc_conf_power": "Power", "oc_conf_core": "Core offset", "oc_conf_mem": "Memory offset",
+        "oc_conf_fan": "Fans",
     },
 }
 LANG = "it"
@@ -210,6 +314,13 @@ def lvl(v, warn=60, crit=85):
     return C["cyan"] if v < warn else C["amber"] if v < crit else C["red"]
 
 
+def frange(st, suf=""):
+    """(min, max, media) -> 'min/max/media' oppure n/d."""
+    if not st:
+        return t("none")
+    return f"{st[0]:.0f}/{st[1]:.0f}/{st[2]:.0f}{suf}"
+
+
 def load_settings():
     try:
         with open(SETTINGS_FILE, encoding="utf-8") as f:
@@ -254,7 +365,32 @@ def foreground_process():
         return None
 
 
-# ------------------------------------------------------------------ lettura hardware (sola lettura)
+class Stats:
+    """Minimo / massimo / media di ogni grandezza dall'avvio (o dall'ultimo azzeramento)."""
+
+    def __init__(self):
+        self.d, self.lock = {}, threading.Lock()
+
+    def add(self, key, v):
+        if v is None:
+            return
+        with self.lock:
+            e = self.d.get(key)
+            if e is None:
+                self.d[key] = [v, v, v, 1]
+            else:
+                e[0], e[1], e[2], e[3] = min(e[0], v), max(e[1], v), e[2] + v, e[3] + 1
+
+    def export(self):
+        with self.lock:
+            return {k: (e[0], e[1], e[2] / e[3]) for k, e in self.d.items()}
+
+    def reset(self):
+        with self.lock:
+            self.d.clear()
+
+
+# ------------------------------------------------------------------ lettura hardware
 def cpu_name():
     if IS_WIN:
         try:
@@ -332,11 +468,11 @@ def nvidia_info():
     return {"name": v[0], "vendor": "nvidia", "temp": num(v[1]), "util": num(v[2]),
             "core": num(v[3]), "mem": num(v[4]), "power": num(v[5]), "limit": num(v[6]),
             "vram_used": num(v[7]), "vram_total": num(v[8]), "fan": num(v[9]),
-            "fan_rpm": None, "driver": v[10]}
+            "fan_rpm": None, "driver": v[10], "hotspot": None, "memjunc": None, "eng": None}
 
 
 def read_gpu_counters():
-    """Utilizzo e VRAM per adattatore via contatori prestazioni di Windows
+    """Utilizzo (totale e per motore) e VRAM per adattatore via contatori prestazioni di Windows
     (classi WMI con nomi inglesi: funzionano con qualsiasi lingua e GPU)."""
     cmd = ("$e = Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine "
            "| Select-Object Name,UtilizationPercentage; "
@@ -356,28 +492,75 @@ def read_gpu_counters():
         a, b = LUID_RE.search(name), ENG_RE.search(name)
         if a and b:
             slot = eng.setdefault(a.group(1), {})
-            slot[b.group(1).lower()] = slot.get(b.group(1).lower(), 0.0) + (num(e.get("UtilizationPercentage")) or 0.0)
-    ad = {k: {"util": min(100.0, max(v.values())), "vram": 0.0} for k, v in eng.items()}
+            k = b.group(1).lower()
+            slot[k] = slot.get(k, 0.0) + (num(e.get("UtilizationPercentage")) or 0.0)
+    ad = {k: {"util": min(100.0, max(v.values())), "vram": 0.0,
+              "eng": {n: min(100.0, x) for n, x in v.items()}} for k, v in eng.items()}
     for m in j.get("m") or []:
         a = LUID_RE.search(m.get("Name") or "")
         if a:
-            ad.setdefault(a.group(1), {"util": 0.0, "vram": 0.0})["vram"] = num(m.get("DedicatedUsage")) or 0.0
+            ad.setdefault(a.group(1), {"util": 0.0, "vram": 0.0, "eng": {}})["vram"] = \
+                num(m.get("DedicatedUsage")) or 0.0
     return ad
 
 
-def pick_luid(adapters, nv_used_mb, used):
+def match_nv_luid(adapters, nv_used_mb):
+    """Adattatore piu' simile alla GPU NVIDIA (VRAM usata piu' vicina)."""
+    if not adapters:
+        return None
+    if nv_used_mb is None:
+        return max(adapters.items(), key=lambda kv: (kv[1]["vram"], kv[1]["util"]))[0]
+    return min(adapters.items(), key=lambda kv: abs(kv[1]["vram"] / 1048576 - nv_used_mb))[0]
+
+
+def pick_luid(adapters, used):
     items = [(k, v) for k, v in adapters.items() if k not in used]
-    if nv_used_mb is not None and len(adapters) > 1 and items:
-        # scarta l'adattatore che corrisponde alla GPU NVIDIA (VRAM usata simile)
-        items.sort(key=lambda kv: abs(kv[1]["vram"] / 1048576 - nv_used_mb))
-        items = items[1:]
     if not items:
         return None
     return max(items, key=lambda kv: (kv[1]["vram"], kv[1]["util"]))[0]
 
 
+ENG_LABEL = {"3d": "3D", "compute": "Compute", "copy": "Copy", "videodecode": "Decode",
+             "videoencode": "Encode", "videoprocessing": "VideoProc", "vr": "VR", "security": "Sec"}
+
+
+def fmt_engines(eng):
+    if not eng:
+        return t("none")
+    top = sorted(((ENG_LABEL.get(k, k), v) for k, v in eng.items() if v >= 1), key=lambda x: -x[1])[:4]
+    return "  ".join(f"{n} {v:.0f}%" for n, v in top) if top else "idle"
+
+
+# ---- sensori LibreHardwareMonitor
+GROUPS = (("CPU", ("/intelcpu", "/amdcpu")),
+          ("GPU", ("/gpu-nvidia", "/gpu-amd", "/gpu-intel", "/nvidiagpu", "/atigpu")),
+          ("Memory", ("/ram", "/memory", "/vram")),
+          ("Mainboard", ("/lpc", "/motherboard", "/mainboard", "/ec")),
+          ("Storage", ("/nvme", "/hdd", "/ssd", "/storage")),
+          ("Network", ("/nic",)), ("Battery", ("/battery",)))
+GROUP_ORDER = [g for g, _ in GROUPS] + ["Other"]
+UNITS = {"temperature": " C", "load": " %", "clock": " MHz", "power": " W", "fan": " RPM",
+         "voltage": " V", "control": " %", "level": " %", "data": " GB", "smalldata": " MB",
+         "throughput": " B/s", "frequency": " Hz", "current": " A", "noise": " dBA"}
+
+
+def sensor_group(ident):
+    for g, pref in GROUPS:
+        if ident.startswith(pref):
+            return g
+    return "Other"
+
+
+def fmt_sensor(typ, v):
+    if v is None:
+        return t("none")
+    dec = 2 if typ in ("voltage", "current", "data") else 1 if typ in ("temperature", "power") else 0
+    return f"{v:.{dec}f}{UNITS.get(typ, '')}"
+
+
 def parse_sensors(items):
-    r, cpu_t = {}, []
+    r = {"all": [], "fans": []}
+    cpu_t, core_t, clocks, mobo, disk = [], {}, [], [], []
     for s in items:
         ident = (s.get("Identifier") or "").lower()
         typ = (s.get("SensorType") or "").lower()
@@ -386,20 +569,38 @@ def parse_sensors(items):
         val = num(s.get("Value"))
         if val is None:
             continue
-        if ident.startswith(("/intelcpu", "/amdcpu")):
-            if typ == "temperature":
+        group = sensor_group(ident)
+        r["all"].append((group, name, typ, val, ident))
+        if typ == "fan":
+            r["fans"].append((name, val))
+        if group == "CPU":
+            if typ == "temperature" and "distance" not in ln:
+                m = CORE_RE.search(ln)
+                if m and "max" not in ln and "average" not in ln:
+                    core_t[int(m.group(1)) - 1] = val
                 cpu_t.append((ln, val))
             elif typ == "power" and "package" in ln:
                 r["cpu_power"] = val
+            elif typ == "clock" and "core #" in ln:
+                clocks.append(val)
             continue
+        if group == "Mainboard" and typ == "temperature" and 0 < val < 150:
+            mobo.append(val)
+        if group == "Storage" and typ == "temperature" and 0 < val < 150:
+            disk.append(val)
         vend = ("amd" if ("gpu-amd" in ident or "atigpu" in ident) else
                 "nvidia" if ("gpu-nvidia" in ident or "nvidiagpu" in ident) else
                 "intel" if "gpu-intel" in ident else None)
         if not vend:
             continue
         g = r.setdefault("gpu_" + vend, {})
-        if typ == "temperature" and ("core" in ln or "temp" not in g):
-            g["temp"] = val
+        if typ == "temperature":
+            if "hot" in ln and "spot" in ln:
+                g["hotspot"] = val
+            elif "junction" in ln or "memory" in ln:
+                g["memjunc"] = val
+            elif "core" in ln or "temp" not in g:
+                g["temp"] = val
         elif typ == "load" and "core" in ln:
             g["load"] = val
         elif typ == "clock" and "core" in ln:
@@ -410,6 +611,8 @@ def parse_sensors(items):
             g["power"] = val
         elif typ == "fan":
             g["fan_rpm"] = val
+        elif typ == "control" and "fan" in ln:
+            g["fan"] = val
         elif typ == "smalldata" and "memory used" in ln:
             g["vram_used"] = val
         elif typ == "data" and "memory used" in ln:
@@ -417,6 +620,15 @@ def parse_sensors(items):
     if cpu_t:
         pref = [v for n, v in cpu_t if any(k in n for k in ("package", "tdie", "tctl", "cpu"))]
         r["cpu_temp"] = max(pref) if pref else max(v for _, v in cpu_t)
+    if core_t:
+        r["core_temps"] = [core_t[k] for k in sorted(core_t)]
+    if clocks:
+        r["cpu_clock"], r["cpu_clock_max"] = sum(clocks) / len(clocks), max(clocks)
+    if mobo:
+        r["mobo_temp"] = max(mobo)
+    if disk:
+        r["disk_temp"] = max(disk)
+    r["all"].sort(key=lambda x: (GROUP_ORDER.index(x[0]), x[2], x[1]))
     return r
 
 
@@ -432,7 +644,7 @@ def read_lhm():
             if isinstance(data, dict):
                 data = [data]
             parsed = parse_sensors(data)
-            if parsed:
+            if parsed["all"]:
                 return parsed
     return {}
 
@@ -445,6 +657,148 @@ def read_acpi_temp():
     vals = [num(x) for x in out.splitlines()]
     vals = [v for v in vals if v is not None and 0 < v < 120]
     return max(vals) if vals else None
+
+
+# ------------------------------------------------------------------ overclock (NVIDIA NVML)
+class Nvml:
+    """Wrapper minimale di nvml.dll (installata col driver NVIDIA).
+    Tutti i metodi 'set_*' restituiscono "" se riusciti, altrimenti il testo dell'errore."""
+
+    PATHS = (r"C:\Windows\System32\nvml.dll",
+             r"C:\Program Files\NVIDIA Corporation\NVSMI\nvml.dll", "nvml.dll")
+
+    def __init__(self):
+        self.lib, self.h, self.fans, self.err, self.ready = None, None, 0, "", False
+
+    def load(self):
+        if not IS_WIN:
+            self.err = "Windows only"
+            return False
+        for p in self.PATHS:
+            try:
+                self.lib = ctypes.CDLL(p)
+                break
+            except OSError:
+                self.lib = None
+        if self.lib is None:
+            self.err = "nvml.dll not found"
+            return False
+        try:
+            self.lib.nvmlErrorString.restype = ctypes.c_char_p
+            if self.lib.nvmlInit_v2() != 0:
+                raise OSError("nvmlInit failed")
+            h = ctypes.c_void_p()
+            if self.lib.nvmlDeviceGetHandleByIndex_v2(0, ctypes.byref(h)) != 0:
+                raise OSError("no NVIDIA device")
+            self.h = h
+            n = ctypes.c_uint()
+            f = getattr(self.lib, "nvmlDeviceGetNumFans", None)
+            if f and f(self.h, ctypes.byref(n)) == 0:
+                self.fans = n.value
+        except Exception as e:  # noqa: BLE001
+            self.err = str(e)
+            return False
+        self.ready = True
+        return True
+
+    def _do(self, name, *args):
+        f = getattr(self.lib, name, None) if self.lib else None
+        if f is None:
+            return "unsupported by driver/GPU (" + name + ")"
+        try:
+            rc = f(self.h, *args)
+        except Exception as e:  # noqa: BLE001
+            return str(e)
+        if rc == 0:
+            return ""
+        try:
+            msg = self.lib.nvmlErrorString(rc).decode(errors="replace")
+        except Exception:  # noqa: BLE001
+            msg = f"NVML error {rc}"
+        return msg + (" - run as administrator" if rc == 4 else "")
+
+    def power_range(self):
+        """dict(min,max,default,cur) in watt oppure None."""
+        if not self.ready:
+            return None
+        lo, hi, df, cur = (ctypes.c_uint() for _ in range(4))
+        try:
+            if self._do("nvmlDeviceGetPowerManagementLimitConstraints", ctypes.byref(lo), ctypes.byref(hi)):
+                return None
+            self._do("nvmlDeviceGetPowerManagementDefaultLimit", ctypes.byref(df))
+            self._do("nvmlDeviceGetPowerManagementLimit", ctypes.byref(cur))
+        except Exception:  # noqa: BLE001
+            return None
+        return {"min": lo.value // 1000, "max": hi.value // 1000,
+                "default": (df.value or cur.value) // 1000, "cur": cur.value // 1000}
+
+    def set_power(self, watt):
+        return self._do("nvmlDeviceSetPowerManagementLimit", ctypes.c_uint(int(watt * 1000)))
+
+    def set_core_offset(self, mhz):
+        return self._do("nvmlDeviceSetGpcClkVfOffset", ctypes.c_int(int(mhz)))
+
+    def set_mem_offset(self, mhz):
+        return self._do("nvmlDeviceSetMemClkVfOffset", ctypes.c_int(int(mhz)))
+
+    def set_fan(self, pct):
+        pct = int(clamp(pct, 30, 100))
+        for i in range(max(1, self.fans)):
+            err = self._do("nvmlDeviceSetFanSpeed_v2", ctypes.c_uint(i), ctypes.c_uint(pct))
+            if err:
+                return err
+        return ""
+
+    def fan_auto(self):
+        for i in range(max(1, self.fans)):
+            err = self._do("nvmlDeviceSetDefaultFanSpeed_v2", ctypes.c_uint(i))
+            if err:
+                return err
+        return ""
+
+
+class FanCurve:
+    def __init__(self, points=None):
+        pts = sorted((int(a), int(b)) for a, b in (points or DEFAULT_CURVE))
+        out, top = [], 0
+        for tp, pc in pts:  # la velocita' non puo' mai diminuire all'aumentare della temperatura
+            top = max(top, int(clamp(pc, 30, 100)))
+            out.append((tp, top))
+        self.points = out
+
+    def target(self, temp):
+        p = self.points
+        if temp <= p[0][0]:
+            return p[0][1]
+        for (t0, v0), (t1, v1) in zip(p, p[1:]):
+            if temp <= t1:
+                return v0 + (v1 - v0) * (temp - t0) / max(1, t1 - t0)
+        return p[-1][1]
+
+
+def safe_fan(temp, pct):
+    """Minimi di sicurezza: anche in manuale la ventola non scende troppo se la GPU e' calda."""
+    pct = int(clamp(pct, 30, 100))
+    if temp >= 85:
+        return 100
+    if temp >= 75:
+        return max(pct, 70)
+    if temp >= 65:
+        return max(pct, 40)
+    return pct
+
+
+def set_cpu_max_state(pct):
+    """Limita lo stato massimo del processore nel piano energetico attivo (powercfg)."""
+    errs = []
+    for flag in ("/setacvalueindex", "/setdcvalueindex"):
+        rc, out = sh(["powercfg", flag, "SCHEME_CURRENT", "SUB_PROCESSOR", "PROCTHROTTLEMAX", str(int(pct))])
+        if rc != 0:
+            errs.append(out)
+    rc, out = sh(["powercfg", "/setactive", "SCHEME_CURRENT"])
+    if rc != 0:
+        errs.append(out)
+    return " ".join(errs)
 
 
 # ------------------------------------------------------------------ FPS (PresentMon, opzionale)
@@ -600,6 +954,7 @@ class Monitor(threading.Thread):
         self.procs = {"cpu": [], "mem": []}
         self.disks = []
         self.fps = FpsMonitor()
+        self.stats = Stats()
         self._last_io = None
         self.rec_lock = threading.Lock()
         self.rec_f = self.rec_w = None
@@ -616,8 +971,9 @@ class Monitor(threading.Thread):
         with self.rec_lock:
             self.rec_f = open(self.rec_path, "w", newline="", encoding="utf-8")
             self.rec_w = csv.writer(self.rec_f)
-            self.rec_w.writerow(["time", "cpu_pct", "cpu_temp_c", "cpu_freq_mhz", "ram_pct", "ram_used_gb",
-                                 "gpu_name", "gpu_util_pct", "gpu_temp_c", "gpu_power_w", "vram_used_mb", "fps"])
+            self.rec_w.writerow(["time", "cpu_pct", "cpu_temp_c", "cpu_freq_mhz", "cpu_power_w", "ram_pct",
+                                 "ram_used_gb", "gpu_name", "gpu_util_pct", "gpu_temp_c", "gpu_hotspot_c",
+                                 "gpu_power_w", "gpu_fan_pct", "vram_used_mb", "fps"])
 
     def stop_rec(self):
         with self.rec_lock:
@@ -633,8 +989,9 @@ class Monitor(threading.Thread):
             g = d["gpus"][0] if d["gpus"] else {}
             c, r = d["cpu"], d["ram"]
             self.rec_w.writerow([time.strftime("%Y-%m-%d %H:%M:%S"), round(c["pct"], 1), c["temp"], c["freq"],
-                                 r["pct"], round(r["used"] / 2 ** 30, 2), g.get("name"), g.get("util"),
-                                 g.get("temp"), g.get("power"), g.get("vram_used"), d["fps"].get("fps")])
+                                 c["power"], r["pct"], round(r["used"] / 2 ** 30, 2), g.get("name"),
+                                 g.get("util"), g.get("temp"), g.get("hotspot"), g.get("power"),
+                                 g.get("fan"), g.get("vram_used"), d["fps"].get("fps")])
             self.rec_f.flush()
 
     # ---- thread secondari (lenti)
@@ -643,9 +1000,12 @@ class Monitor(threading.Thread):
             s = read_lhm()
             if s:
                 s["source"] = "lhm"
+                for _g, _n, _typ, val, ident in s["all"]:
+                    if _typ != "temperature" or val > 0:
+                        self.stats.add("s:" + ident, val)
             else:
                 tmp = read_acpi_temp()
-                s = {"cpu_temp": tmp, "source": "acpi" if tmp else None}
+                s = {"cpu_temp": tmp, "source": "acpi" if tmp else None, "all": [], "fans": []}
             self.sensors = s
             time.sleep(3 if s.get("source") == "lhm" else 10)
 
@@ -665,18 +1025,30 @@ class Monitor(threading.Thread):
                 "util": a["util"] if a else s.get("load"), "core": s.get("core"), "mem": s.get("mem"),
                 "power": s.get("power"), "limit": None,
                 "vram_used": (a["vram"] / 1048576) if a else s.get("vram_used"),
-                "vram_total": vt / 1048576 if vt else None, "fan": None,
-                "fan_rpm": s.get("fan_rpm"), "driver": None}
+                "vram_total": vt / 1048576 if vt else None, "fan": s.get("fan"),
+                "fan_rpm": s.get("fan_rpm"), "driver": None,
+                "hotspot": s.get("hotspot"), "memjunc": s.get("memjunc"),
+                "eng": a.get("eng") if a else None}
 
     def _build_gpus(self):
         nv = nvidia_info()
         names = [n for n in self.names if not re.search(r"basic display|remote|virtual|indirect|parsec", n, re.I)]
-        gpus = [nv] if nv else []
+        gpus, used = [], set()
+        if nv:
+            s = self.sensors.get("gpu_nvidia", {})
+            for k in ("hotspot", "memjunc"):
+                nv[k] = s.get(k)
+            if nv["fan_rpm"] is None:
+                nv["fan_rpm"] = s.get("fan_rpm")
+            luid = match_nv_luid(self.adapters, nv["vram_used"])
+            if luid:
+                used.add(luid)
+                nv["eng"] = self.adapters[luid].get("eng")
+            gpus.append(nv)
         others = [(n, vendor_of(n)) for n in names if nv is None or vendor_of(n) != "nvidia"]
         others.sort(key=lambda x: -self.vram_reg.get(x[0], 0))
-        used = set()
         for n, v in others:
-            luid = pick_luid(self.adapters, nv["vram_used"] if nv else None, used)
+            luid = pick_luid(self.adapters, used)
             if luid:
                 used.add(luid)
             gpus.append(self._generic_gpu(n, v, luid))
@@ -706,10 +1078,14 @@ class Monitor(threading.Thread):
         cores = psutil.cpu_percent(percpu=True)
         pct = sum(cores) / len(cores) if cores else 0.0
         f = psutil.cpu_freq()
+        sn = self.sensors
+        # psutil su Windows spesso riporta la frequenza base: se disponibili usa i clock reali dei core
+        freq = sn.get("cpu_clock") or (f.current if f else None)
         d["cpu"] = {"name": self.cpu_name, "pct": pct, "cores": cores,
-                    "freq": f.current if f else None, "fmax": f.max if f else None,
+                    "freq": freq, "fmax": sn.get("cpu_clock_max") or (f.max if f else None),
                     "phys": psutil.cpu_count(logical=False), "log": psutil.cpu_count(),
-                    "temp": self.sensors.get("cpu_temp"), "power": self.sensors.get("cpu_power"),
+                    "temp": sn.get("cpu_temp"), "power": sn.get("cpu_power"),
+                    "core_temps": sn.get("core_temps"),
                     "uptime": now - psutil.boot_time(), "procs": len(psutil.pids())}
         vm, sw = psutil.virtual_memory(), psutil.swap_memory()
         d["ram"] = {"pct": vm.percent, "used": vm.total - vm.available, "total": vm.total,
@@ -761,9 +1137,27 @@ class Monitor(threading.Thread):
         d["batt"] = {"pct": b.percent, "plugged": b.power_plugged} if b else None
 
         d["gpus"] = self._build_gpus()
-        d["fps"] = self.fps.stats(foreground_process())
-        d["fg"] = foreground_process()
-        d["source"] = self.sensors.get("source")
+        fg = foreground_process()
+        d["fps"] = self.fps.stats(fg)
+        d["fg"] = fg
+        d["source"] = sn.get("source")
+        d["sens"] = {"all": sn.get("all") or [], "fans": sn.get("fans") or [],
+                     "mobo_temp": sn.get("mobo_temp"), "disk_temp": sn.get("disk_temp"),
+                     "source": sn.get("source")}
+
+        # min / max / media
+        st = self.stats
+        st.add("cpu_load", pct)
+        st.add("ram", vm.percent)
+        for key, v in (("cpu_temp", d["cpu"]["temp"]), ("cpu_power", d["cpu"]["power"])):
+            if v:
+                st.add(key, v)
+        for i, g in enumerate(d["gpus"]):
+            st.add(f"g{i}_util", g.get("util"))
+            for key in ("temp", "hotspot", "memjunc", "power"):
+                if g.get(key):
+                    st.add(f"g{i}_{key}", g[key])
+        d["stats"] = st.export()
 
         # storico per i grafici
         h = self.hist
@@ -776,6 +1170,7 @@ class Monitor(threading.Thread):
             vt, vu = g.get("vram_total"), g.get("vram_used")
             h[f"g{i}_util"].append(g.get("util") or 0)
             h[f"g{i}_temp"].append(g.get("temp") or 0)
+            h[f"g{i}_hot"].append(g.get("hotspot") or 0)
             h[f"g{i}_vram"].append(100 * vu / vt if vt and vu is not None else 0)
         h["fps"].append(d["fps"]["fps"] or 0)
         h["ft"].append(d["fps"]["ft"] or 0)
@@ -906,11 +1301,11 @@ class Bar(tk.Canvas):
 class CoreBars(tk.Canvas):
     def __init__(self, master):
         super().__init__(master, bg=C["panel"], highlightthickness=0)
-        self.vals = []
+        self.vals, self.temps = [], None
         self.bind("<Configure>", lambda e: self.redraw())
 
-    def set(self, vals):
-        self.vals = list(vals)
+    def set(self, vals, temps=None):
+        self.vals, self.temps = list(vals), temps
         self.redraw()
 
     def redraw(self):
@@ -921,14 +1316,20 @@ class CoreBars(tk.Canvas):
         cols = 2 if n > 8 else 1
         rows = -(-n // cols)
         cw, rh = w / cols, min(26, h / rows)
+        tmp = self.temps
+        right = 96 if tmp else 52
         for i, v in enumerate(self.vals):
             c, r = divmod(i, rows)
             x0, y = c * cw + 8, r * rh + rh / 2 + 4
             self.create_text(x0, y, text=str(i), anchor="w", fill=C["dim"], font=F_SMALL)
-            bx0, bx1 = x0 + 26, (c + 1) * cw - 52
+            bx0, bx1 = x0 + 26, (c + 1) * cw - right
             self.create_rectangle(bx0, y - 4, bx1, y + 4, fill=C["line"], outline="")
             self.create_rectangle(bx0, y - 4, bx0 + (bx1 - bx0) * v / 100, y + 4, fill=lvl(v), outline="")
             self.create_text(bx1 + 6, y, text=f"{v:.0f}%", anchor="w", fill=C["text"], font=F_SMALL)
+            if tmp:
+                ti = int(clamp(i // max(1, len(self.vals) // len(tmp)), 0, len(tmp) - 1))
+                self.create_text(bx1 + 46, y, text=f"{tmp[ti]:.0f}C", anchor="w",
+                                 fill=lvl(tmp[ti], 70, 85) if tmp[ti] >= 70 else C["dim"], font=F_SMALL)
 
 
 class Chip(tk.Frame):
@@ -936,10 +1337,13 @@ class Chip(tk.Frame):
         super().__init__(master, bg=C["panel"], highlightbackground=C["line"], highlightthickness=1)
         self.v = tk.Label(self, text="--", bg=C["panel"], fg=C["text"], font=F_BIG)
         self.v.pack(padx=14, pady=(6, 0))
-        lbl(self, key, fg=C["dim"]).pack(pady=(0, 6))
+        lbl(self, key, fg=C["dim"]).pack()
+        self.s = tk.Label(self, text="", bg=C["panel"], fg=C["dim"], font=F_SMALL)
+        self.s.pack(pady=(0, 6))
 
-    def set(self, text, color=None):
+    def set(self, text, color=None, sub=""):
         self.v.config(text=text, fg=color or C["text"])
+        self.s.config(text=sub)
 
 
 # ------------------------------------------------------------------ pagine
@@ -952,26 +1356,28 @@ class DashboardPage(tk.Frame):
         for k, key in (("cpu", "cpu_load"), ("gpu", "gpu_load"), ("ram", "ram_usage"), ("vram", "vram")):
             card = Card(row)
             card.pack(side="left", expand=True, fill="both", padx=4, pady=4)
-            self.g[k] = Gauge(card, key, size=170)
-            self.g[k].pack(padx=8, pady=8)
-        chips = tk.Frame(self, bg=C["bg"])
-        chips.pack(fill="x")
+            self.g[k] = Gauge(card, key, size=160)
+            self.g[k].pack(padx=8, pady=6)
         self.chip = {}
-        for k, key in (("ct", "nav_cpu"), ("gt", "nav_gpu"), ("gp", "power"), ("fps", "fps_title")):
-            c = Chip(chips, key)
-            c.pack(side="left", expand=True, fill="both", padx=4, pady=4)
-            self.chip[k] = c
+        for chips_def in ((("ct", "nav_cpu"), ("gt", "nav_gpu"), ("gp", "power"), ("fps", "fps_title")),
+                          (("hs", "hotspot"), ("mj", "memjunc"), ("dt", "disk_temp"), ("fn", "fan_rpm"))):
+            chips = tk.Frame(self, bg=C["bg"])
+            chips.pack(fill="x")
+            for k, key in chips_def:
+                c = Chip(chips, key)
+                c.pack(side="left", expand=True, fill="both", padx=4, pady=3)
+                self.chip[k] = c
         gr = tk.Frame(self, bg=C["bg"])
         gr.pack(fill="both", expand=True)
         c1, c2 = Card(gr, "loads"), Card(gr, "temps")
         c1.pack(side="left", fill="both", expand=True, padx=4, pady=4)
         c2.pack(side="left", fill="both", expand=True, padx=4, pady=4)
-        self.gl, self.gt = Graph(c1, height=150), Graph(c2, unit=" C", height=150)
+        self.gl, self.gt = Graph(c1, height=130), Graph(c2, unit=" C", height=130)
         self.gl.pack(fill="both", expand=True, padx=8, pady=8)
         self.gt.pack(fill="both", expand=True, padx=8, pady=8)
 
     def update(self, d, h):
-        cpu, ram = d["cpu"], d["ram"]
+        cpu, ram, st = d["cpu"], d["ram"], d.get("stats", {})
         g = d["gpus"][0] if d["gpus"] else {}
         self.g["cpu"].set(cpu["pct"], fv(cpu["freq"], "{:.0f}", " MHz"))
         self.g["gpu"].set(g.get("util"), g.get("name", t("no_gpu"))[:26])
@@ -979,13 +1385,30 @@ class DashboardPage(tk.Frame):
         vu, vt = g.get("vram_used"), g.get("vram_total")
         self.g["vram"].set(100 * vu / vt if vu is not None and vt else None,
                            f"{vu / 1024:.1f} / {vt / 1024:.1f} GB" if vu is not None and vt else "")
-        self.chip["ct"].set(fv(cpu["temp"], "{:.0f}", " C"), lvl(cpu["temp"], 70, 85))
-        self.chip["gt"].set(fv(g.get("temp"), "{:.0f}", " C"), lvl(g.get("temp"), 70, 85))
-        self.chip["gp"].set(fv(g.get("power"), "{:.0f}", " W"))
+        self.chip["ct"].set(fv(cpu["temp"], "{:.0f}", " C"), lvl(cpu["temp"], 70, 85),
+                            frange(st.get("cpu_temp")) if cpu["temp"] else "")
+        self.chip["gt"].set(fv(g.get("temp"), "{:.0f}", " C"), lvl(g.get("temp"), 70, 85),
+                            frange(st.get("g0_temp")) if g.get("temp") else "")
+        self.chip["gp"].set(fv(g.get("power"), "{:.0f}", " W"), None,
+                            frange(st.get("g0_power")) if g.get("power") else "")
         self.chip["fps"].set(fv(d["fps"].get("fps")), C["green"] if d["fps"].get("fps") else None)
+        self.chip["hs"].set(fv(g.get("hotspot"), "{:.0f}", " C"), lvl(g.get("hotspot"), 80, 95))
+        self.chip["mj"].set(fv(g.get("memjunc"), "{:.0f}", " C"), lvl(g.get("memjunc"), 80, 100))
+        sn = d.get("sens", {})
+        self.chip["dt"].set(fv(sn.get("disk_temp"), "{:.0f}", " C"), lvl(sn.get("disk_temp"), 50, 65))
+        rpm = [v for _, v in sn.get("fans", []) if v]
+        if rpm:
+            self.chip["fn"].set(f"{max(rpm):.0f} RPM")
+        elif g.get("fan") is not None:
+            self.chip["fn"].set(f"{g['fan']:.0f} %")
+        elif g.get("fan_rpm") is not None:
+            self.chip["fn"].set(f"{g['fan_rpm']:.0f} RPM")
+        else:
+            self.chip["fn"].set(t("none"))
         self.gl.set([("CPU", h.get("cpu", []), C["cyan"]), ("GPU", h.get("g0_util", []), C["violet"]),
                      ("RAM", h.get("ram", []), C["pink"])])
-        self.gt.set([("CPU", h.get("cpu_temp", []), C["amber"]), ("GPU", h.get("g0_temp", []), C["red"])])
+        self.gt.set([("CPU", h.get("cpu_temp", []), C["amber"]), ("GPU", h.get("g0_temp", []), C["red"]),
+                     ("HS", h.get("g0_hot", []), C["pink"])])
 
 
 class CpuPage(tk.Frame):
@@ -998,7 +1421,8 @@ class CpuPage(tk.Frame):
         self.name = tk.Label(info, text="", bg=C["panel"], fg=C["text"], font=F_TITLE,
                              wraplength=480, justify="left")
         self.name.pack(anchor="w", padx=10, pady=(0, 4))
-        self.v = {k: kv(info, k) for k in ("cores", "freq", "load", "temp", "power", "uptime", "processes")}
+        self.v = {k: kv(info, k) for k in ("cores", "freq", "load", "stat_load", "temp", "stat_temp",
+                                           "power", "stat_power", "uptime", "processes")}
         tk.Frame(info, bg=C["panel"], height=6).pack()
         gc = Card(left, "cpu_load")
         gc.pack(fill="both", expand=True, padx=4, pady=4)
@@ -1015,19 +1439,22 @@ class CpuPage(tk.Frame):
         self.cores.pack(fill="both", expand=True, padx=4, pady=4)
 
     def update(self, d, h):
-        c = d["cpu"]
+        c, st = d["cpu"], d.get("stats", {})
         self.name.config(text=c["name"])
         self.v["cores"].config(text=f"{c['phys'] or '?'} / {c['log']}")
         self.v["freq"].config(text=fv(c["freq"], "{:.0f}", " MHz") +
                               (f"  (max {c['fmax']:.0f})" if c["fmax"] else ""))
         self.v["load"].config(text=f"{c['pct']:.0f} %", fg=lvl(c["pct"]))
+        self.v["stat_load"].config(text=frange(st.get("cpu_load"), " %"))
         self.v["temp"].config(text=fv(c["temp"], "{:.0f}", " C"), fg=lvl(c["temp"], 70, 85))
+        self.v["stat_temp"].config(text=frange(st.get("cpu_temp"), " C"))
         self.v["power"].config(text=fv(c["power"], "{:.0f}", " W"))
+        self.v["stat_power"].config(text=frange(st.get("cpu_power"), " W"))
         self.v["uptime"].config(text=fdur(c["uptime"]))
         self.v["processes"].config(text=str(c["procs"]))
         self.gl.set([("CPU", h.get("cpu", []), C["cyan"])])
         self.gt.set([("CPU", h.get("cpu_temp", []), C["amber"])])
-        self.cores.set(c["cores"])
+        self.cores.set(c["cores"], c.get("core_temps"))
         self.top.config(text="\n".join(f"{n[:26]:<26} {v:5.1f} %" for n, v in d["procs"]["cpu"]))
 
 
@@ -1041,18 +1468,19 @@ class GpuPanel(Card):
         gg.pack(side="left", padx=6, pady=6)
         self.g = {}
         for k, key in (("util", "gpu_load"), ("vram", "vram"), ("temp", "temp")):
-            self.g[k] = Gauge(gg, key, size=138, unit="%" if k != "temp" else "C")
+            self.g[k] = Gauge(gg, key, size=130, unit="%" if k != "temp" else "C")
             self.g[k].pack(side="left", padx=2)
         info = tk.Frame(top, bg=C["panel"])
         info.pack(side="left", fill="both", expand=True, pady=6)
         self.name = tk.Label(info, text="", bg=C["panel"], fg=C["cyan"], font=F_TITLE,
                              wraplength=380, justify="left")
-        self.name.pack(anchor="w", padx=10, pady=(0, 4))
-        self.v = {k: kv(info, k) for k in ("driver", "clock_core", "clock_mem", "power", "fan", "vram_used")}
-        self.graph = Graph(self, height=110)
+        self.name.pack(anchor="w", padx=10, pady=(0, 2))
+        self.v = {k: kv(info, k) for k in ("driver", "clock_core", "clock_mem", "power", "fan", "hotspot",
+                                           "memjunc", "stat_temp", "vram_used", "engines")}
+        self.graph = Graph(self, height=80)
         self.graph.pack(fill="both", expand=True, padx=8, pady=(0, 8))
 
-    def update(self, g, h):
+    def update(self, g, h, st):
         i = self.idx
         self.name.config(text=g["name"])
         self.g["util"].set(g.get("util"), "")
@@ -1065,10 +1493,16 @@ class GpuPanel(Card):
         self.v["clock_mem"].config(text=fv(g.get("mem"), "{:.0f}", " MHz"))
         pw = fv(g.get("power"), "{:.0f}", " W") + (f" / {g['limit']:.0f} W" if g.get("limit") else "")
         self.v["power"].config(text=pw)
-        fan = (f"{g['fan']:.0f} %" if g.get("fan") is not None else
-               f"{g['fan_rpm']:.0f} RPM" if g.get("fan_rpm") is not None else t("none"))
+        fan = (f"{g['fan']:.0f} %" if g.get("fan") is not None else t("none"))
+        if g.get("fan_rpm") is not None:
+            fan = (fan if g.get("fan") is not None else "") + (" / " if g.get("fan") is not None else "") + \
+                  f"{g['fan_rpm']:.0f} RPM"
         self.v["fan"].config(text=fan)
+        self.v["hotspot"].config(text=fv(g.get("hotspot"), "{:.0f}", " C"), fg=lvl(g.get("hotspot"), 80, 95))
+        self.v["memjunc"].config(text=fv(g.get("memjunc"), "{:.0f}", " C"), fg=lvl(g.get("memjunc"), 80, 100))
+        self.v["stat_temp"].config(text=frange(st.get(f"g{i}_temp"), " C"))
         self.v["vram_used"].config(text=f"{vu:.0f} MB" if vu is not None else t("none"))
+        self.v["engines"].config(text=fmt_engines(g.get("eng")))
         self.graph.set([("GPU", h.get(f"g{i}_util", []), C["violet"]),
                         ("VRAM", h.get(f"g{i}_vram", []), C["pink"]),
                         ("C", h.get(f"g{i}_temp", []), C["red"])])
@@ -1092,7 +1526,7 @@ class GpuPage(tk.Frame):
             return
         for p, g in zip(self.panels, gpus):
             p.pack(fill="both", expand=True, padx=4, pady=4)
-            p.update(g, h)
+            p.update(g, h, d.get("stats", {}))
         if any(g.get("temp") is None or d["cpu"]["temp"] is None for g in gpus):
             self.hint.pack(anchor="w", padx=8, pady=4)
 
@@ -1111,7 +1545,7 @@ class RamPage(tk.Frame):
         self.g2.pack(side="left", padx=4)
         det = tk.Frame(gc, bg=C["panel"])
         det.pack(side="left", fill="both", expand=True, pady=8)
-        self.v = {k: kv(det, k) for k in ("ram_used", "ram_free", "ram_total", "swap")}
+        self.v = {k: kv(det, k) for k in ("ram_used", "ram_free", "ram_total", "swap", "stat_load")}
         gh = Card(left, "ram_usage")
         gh.pack(fill="both", expand=True, padx=4, pady=4)
         self.graph = Graph(gh, height=160)
@@ -1129,6 +1563,7 @@ class RamPage(tk.Frame):
         self.v["ram_free"].config(text=fbytes(r["avail"]))
         self.v["ram_total"].config(text=fbytes(r["total"]))
         self.v["swap"].config(text=f"{fbytes(r['swap_used'])} / {fbytes(r['swap_total'])}")
+        self.v["stat_load"].config(text=frange(d.get("stats", {}).get("ram"), " %"))
         self.graph.set([("RAM", h.get("ram", []), C["pink"])])
         self.top.config(text="\n".join(f"{n[:24]:<24} {fbytes(v):>10}" for n, v in d["procs"]["mem"]))
 
@@ -1167,6 +1602,7 @@ class IoPage(tk.Frame):
         if sig != self.sig:
             self.sig = sig
             self._rebuild(d["disks"])
+        dtemp = d.get("sens", {}).get("disk_temp")
         for (a, b), x in zip(self.rows, d["disks"]):
             a.config(text=f"{x['mp']:<5} {fbytes(x['used'])} / {fbytes(x['total'])}  ({x['pct']:.0f}%)")
             b.set(x["pct"])
@@ -1179,7 +1615,8 @@ class IoPage(tk.Frame):
         self.g1.set([(t("read"), h.get("disk_r", []), C["cyan"]), (t("write"), h.get("disk_w", []), C["pink"])])
         self.g2.set([(t("down"), h.get("net_dn", []), C["green"]), (t("up"), h.get("net_up", []), C["amber"])])
         io = d["io"]
-        self.tot.config(text=f"{t('down')}: {fbytes(io['recv'])}   {t('up')}: {fbytes(io['sent'])}")
+        self.tot.config(text=f"{t('down')}: {fbytes(io['recv'])}   {t('up')}: {fbytes(io['sent'])}" +
+                        (f"      {t('disk_temp')}: {dtemp:.0f} C" if dtemp else ""))
 
 
 class FpsPage(tk.Frame):
@@ -1237,6 +1674,312 @@ class FpsPage(tk.Frame):
         self.g2.set([("ms", h.get("ft", []), C["amber"])])
 
 
+class SensorsPage(tk.Frame):
+    """Tutti i sensori di LibreHardwareMonitor con valore attuale, minimo, massimo e media."""
+
+    def __init__(self, master, mon):
+        super().__init__(master, bg=C["bg"])
+        self.mon, self.sig = mon, None
+        bar = tk.Frame(self, bg=C["bg"])
+        bar.pack(fill="x")
+        Btn(bar, "sens_reset", command=mon.stats.reset, accent=C["amber"]).pack(side="right", padx=4, pady=4)
+        self.src = tk.Label(bar, text="", bg=C["bg"], fg=C["dim"], font=F_SMALL)
+        self.src.pack(side="left", padx=8)
+        card = Card(self, "sensors")
+        card.pack(fill="both", expand=True, padx=4, pady=4)
+        wrap = tk.Frame(card, bg=C["panel"])
+        wrap.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+        self.txt = tk.Text(wrap, bg=C["panel2"], fg=C["text"], font=F_MONO, bd=0, highlightthickness=0,
+                           wrap="none", state="disabled", cursor="arrow")
+        sb = tk.Scrollbar(wrap, command=self.txt.yview)
+        self.txt.config(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        self.txt.pack(side="left", fill="both", expand=True)
+        for tag, col in (("hdr", C["cyan"]), ("cool", C["text"]), ("warm", C["amber"]),
+                         ("hot", C["red"]), ("dim", C["dim"])):
+            self.txt.tag_config(tag, foreground=col)
+
+    def update(self, d, h):
+        sn, st = d.get("sens", {}), d.get("stats", {})
+        src = sn.get("source")
+        self.src.config(text=t("src_lhm") if src == "lhm" else t("src_acpi") if src == "acpi" else t("src_none"))
+        rows = []
+        head = (f"{t('sens_name'):<34}{t('sens_type'):<13}{t('sens_val'):>12}{t('sens_min'):>12}"
+                f"{t('sens_max'):>12}{t('sens_avg'):>12}")
+        rows.append((head, "dim"))
+        allv = sn.get("all") or []
+        if not allv:
+            rows.append(("", "dim"))
+            rows.append((t("sens_none"), "warm"))
+        last = None
+        for group, name, typ, val, ident in allv:
+            if group != last:
+                rows.append(("", "dim"))
+                rows.append((f"[ {group} ]", "hdr"))
+                last = group
+            s = st.get("s:" + ident)
+            tag = "cool"
+            if typ == "temperature":
+                tag = "hot" if val >= 85 else "warm" if val >= 70 else "cool"
+            rows.append((f"  {name[:32]:<32}{typ:<13}{fmt_sensor(typ, val):>12}"
+                         f"{fmt_sensor(typ, s[0]) if s else '':>12}{fmt_sensor(typ, s[1]) if s else '':>12}"
+                         f"{fmt_sensor(typ, s[2]) if s else '':>12}", tag))
+        sig = hash(tuple(rows))
+        if sig == self.sig:
+            return
+        self.sig = sig
+        y = self.txt.yview()[0]
+        self.txt.config(state="normal")
+        self.txt.delete("1.0", "end")
+        for text, tag in rows:
+            self.txt.insert("end", text + "\n", tag)
+        self.txt.config(state="disabled")
+        self.txt.yview_moveto(y)
+
+
+class OcPage(tk.Frame):
+    """Overclock GPU NVIDIA (NVML), controllo ventole con curva, limite CPU, profili."""
+
+    def __init__(self, master, app):
+        super().__init__(master, bg=C["bg"])
+        self.app, self.nv = app, app.nvml
+        o = app.settings.setdefault("oc", {})
+        self.rng = self.nv.power_range() if self.nv.ready else None
+        self.applied = {}
+
+        self.status = tk.Label(self, text="", bg=C["bg"], fg=C["amber"], font=F_SMALL,
+                               wraplength=1040, justify="left")
+        self.status.pack(anchor="w", padx=6, pady=(0, 2))
+        lbl(self, "oc_warn", bg=C["bg"], fg=C["red"], wraplength=1040, justify="left").pack(
+            anchor="w", padx=6, pady=(0, 4))
+
+        row = tk.Frame(self, bg=C["bg"])
+        row.pack(fill="x")
+        left, right = Card(row, "oc_gpu"), Card(row, "oc_fan")
+        left.pack(side="left", fill="both", expand=True, padx=4, pady=4)
+        right.pack(side="left", fill="both", expand=True, padx=4, pady=4)
+
+        # ---- GPU: potenza e offset
+        pmin, pmax = (self.rng["min"], self.rng["max"]) if self.rng else (50, 450)
+        pdef = o.get("power") or (self.rng["cur"] if self.rng else 100)
+        self.v_power = tk.IntVar(value=int(clamp(pdef, pmin, pmax)))
+        self.v_core = tk.IntVar(value=int(o.get("core", 0)))
+        self.v_mem = tk.IntVar(value=int(o.get("mem", 0)))
+        self.sliders = [self._slider(left, "oc_power", self.v_power, pmin, pmax, 1),
+                        self._slider(left, "oc_core", self.v_core, -200, 300, 5),
+                        self._slider(left, "oc_mem", self.v_mem, -500, 1000, 10)]
+        if not self.nv.ready:
+            for s in self.sliders:
+                s.config(state="disabled")
+        elif not self.rng:
+            self.sliders[0].config(state="disabled")
+
+        btns = tk.Frame(left, bg=C["panel"])
+        btns.pack(fill="x", padx=10, pady=(10, 4))
+        Btn(btns, "oc_apply", command=self.apply_gpu, accent=C["amber"]).pack(side="left", padx=(0, 6))
+        Btn(btns, "oc_reset", command=self.reset_all, accent=C["red"]).pack(side="left")
+        self.v_rexit = tk.BooleanVar(value=bool(o.get("reset_exit", True)))
+        cb = tk.Checkbutton(left, text=t("oc_reset_exit"), variable=self.v_rexit, bg=C["panel"], fg=C["text"],
+                            selectcolor=C["panel2"], activebackground=C["panel"], activeforeground=C["text"],
+                            font=F_SMALL, highlightthickness=0, bd=0, anchor="w")
+        cb.pack(anchor="w", padx=10)
+        REG.append((cb, "oc_reset_exit"))
+        for key, fn in (("oc_profile_load", self.load_profile), ("oc_profile_save", self.save_profile)):
+            pr = tk.Frame(left, bg=C["panel"])
+            pr.pack(fill="x", padx=10, pady=(6, 0))
+            lbl(pr, key, fg=C["dim"]).pack(side="left", padx=(0, 8))
+            for n in (1, 2, 3):
+                Btn(pr, text=str(n), command=lambda n=n, fn=fn: fn(n)).pack(side="left", padx=2)
+        tk.Frame(left, bg=C["panel"], height=8).pack()
+
+        # ---- Ventole
+        self.v_mode = tk.StringVar(value=o.get("fan_mode", "auto"))
+        modes = tk.Frame(right, bg=C["panel"])
+        modes.pack(fill="x", padx=10, pady=(2, 0))
+        for val, key in (("auto", "oc_fan_auto"), ("manual", "oc_fan_manual"), ("curve", "oc_fan_curve")):
+            rb = tk.Radiobutton(modes, text=t(key), variable=self.v_mode, value=val, bg=C["panel"], fg=C["text"],
+                                selectcolor=C["panel2"], activebackground=C["panel"],
+                                activeforeground=C["text"], font=F_SMALL, highlightthickness=0, bd=0)
+            rb.pack(side="left", padx=(0, 10))
+            REG.append((rb, key))
+        self.v_fan = tk.IntVar(value=int(o.get("fan_manual", 50)))
+        self.s_fan = self._slider(right, "oc_fan_pct", self.v_fan, 30, 100, 1)
+        lbl(right, "oc_curve", fg=C["dim"]).pack(anchor="w", padx=10, pady=(8, 2))
+        self.curve_vars = []
+        for tp, pc in (o.get("curve") or DEFAULT_CURVE):
+            r = tk.Frame(right, bg=C["panel"])
+            r.pack(anchor="w", padx=10, pady=1)
+            vt, vp = tk.IntVar(value=int(tp)), tk.IntVar(value=int(pc))
+            for var, lo, hi, w in ((vt, 20, 100, 5), (vp, 30, 100, 5)):
+                tk.Spinbox(r, from_=lo, to=hi, textvariable=var, width=w, bg=C["panel2"], fg=C["text"],
+                           buttonbackground=C["line"], insertbackground=C["text"], font=F_MONO, bd=0,
+                           highlightthickness=1, highlightbackground=C["line"]).pack(side="left", padx=(0, 6))
+                if var is vt:
+                    tk.Label(r, text="C  ->", bg=C["panel"], fg=C["dim"], font=F_SMALL).pack(side="left", padx=(0, 6))
+            tk.Label(r, text="%", bg=C["panel"], fg=C["dim"], font=F_SMALL).pack(side="left")
+            self.curve_vars.append((vt, vp))
+        if not self.nv.ready:
+            self.s_fan.config(state="disabled")
+        self.live = tk.Label(right, text="", bg=C["panel"], fg=C["green"], font=F_MONO, justify="left")
+        self.live.pack(anchor="w", padx=10, pady=(8, 8))
+
+        # ---- CPU e ventole di sistema
+        row2 = tk.Frame(self, bg=C["bg"])
+        row2.pack(fill="x")
+        cc, fc = Card(row2, "oc_cpu"), Card(row2, "oc_sysfans")
+        cc.pack(side="left", fill="both", expand=True, padx=4, pady=4)
+        fc.pack(side="left", fill="both", expand=True, padx=4, pady=4)
+        self.v_cpu = tk.IntVar(value=int(o.get("cpu_max", 100)))
+        self._slider(cc, "oc_cpu_max", self.v_cpu, 50, 100, 1)
+        Btn(cc, "oc_cpu_apply", command=self.apply_cpu).pack(anchor="w", padx=10, pady=6)
+        lbl(cc, "oc_cpu_note", fg=C["dim"], wraplength=470, justify="left").pack(anchor="w", padx=10, pady=(0, 8))
+        self.fans = tk.Label(fc, text="", bg=C["panel"], fg=C["text"], font=F_MONO, justify="left", anchor="w")
+        self.fans.pack(anchor="w", padx=10, pady=(0, 4))
+        lbl(fc, "oc_sysfans_note", fg=C["dim"], wraplength=470, justify="left").pack(anchor="w", padx=10, pady=(0, 8))
+
+    # ---- helpers UI
+    def _slider(self, parent, key, var, lo, hi, step):
+        lbl(parent, key, fg=C["dim"]).pack(anchor="w", padx=10, pady=(6, 0))
+        s = tk.Scale(parent, from_=lo, to=hi, orient="horizontal", variable=var, resolution=step,
+                     bg=C["panel"], fg=C["text"], troughcolor=C["line"], highlightthickness=0, bd=0,
+                     activebackground=C["cyan"], font=F_SMALL, length=380)
+        s.pack(fill="x", padx=10)
+        return s
+
+    def gather(self):
+        return {"power": self.v_power.get() if self.rng else None, "core": self.v_core.get(),
+                "mem": self.v_mem.get(), "fan_mode": self.v_mode.get(), "fan_manual": self.v_fan.get(),
+                "curve": self._curve(), "cpu_max": self.v_cpu.get(), "reset_exit": self.v_rexit.get()}
+
+    def _curve(self):
+        pts = []
+        for vt, vp in self.curve_vars:
+            try:
+                pts.append((int(clamp(vt.get(), 20, 100)), int(clamp(vp.get(), 30, 100))))
+            except tk.TclError:
+                continue
+        return FanCurve(pts or DEFAULT_CURVE).points
+
+    def _set_vars(self, p):
+        if p.get("power") and self.rng:
+            self.v_power.set(int(clamp(p["power"], self.rng["min"], self.rng["max"])))
+        self.v_core.set(int(p.get("core", 0)))
+        self.v_mem.set(int(p.get("mem", 0)))
+        self.v_mode.set(p.get("fan_mode", "auto"))
+        self.v_fan.set(int(p.get("fan_manual", 50)))
+        for (vt, vp), (tp, pc) in zip(self.curve_vars, p.get("curve") or DEFAULT_CURVE):
+            vt.set(int(tp))
+            vp.set(int(pc))
+        self.v_cpu.set(int(p.get("cpu_max", 100)))
+
+    # ---- profili
+    def save_profile(self, n):
+        o = self.app.settings.setdefault("oc", {})
+        o.setdefault("profiles", {})[str(n)] = self.gather()
+        save_settings(self.app.settings)
+        messagebox.showinfo(APP_NAME, f"{t('oc_profile_saved')} ({n})")
+
+    def load_profile(self, n):
+        p = self.app.settings.get("oc", {}).get("profiles", {}).get(str(n))
+        if not p:
+            messagebox.showinfo(APP_NAME, t("oc_profile_empty"))
+            return
+        self._set_vars(p)
+        messagebox.showinfo(APP_NAME, f"{t('oc_profile_loaded')} ({n})")
+
+    # ---- applicazione
+    def _precheck(self):
+        if not self.nv.ready:
+            messagebox.showerror(APP_NAME, t("oc_no_nvml") + self.nv.err)
+            return False
+        if IS_WIN and not is_admin():
+            messagebox.showwarning(APP_NAME, t("oc_need_admin"))
+            return False
+        return True
+
+    def apply_gpu(self):
+        if not self._precheck():
+            return
+        p = self.gather()
+        fan = {"auto": t("oc_fan_auto"), "manual": f"{t('oc_fan_manual')} {p['fan_manual']}%",
+               "curve": t("oc_fan_curve") + " " + " ".join(f"{a}C:{b}%" for a, b in p["curve"])}[p["fan_mode"]]
+        lines = ([f"{t('oc_conf_power')}: {p['power']} W"] if p["power"] else []) + [
+            f"{t('oc_conf_core')}: {p['core']:+d} MHz", f"{t('oc_conf_mem')}: {p['mem']:+d} MHz",
+            f"{t('oc_conf_fan')}: {fan}"]
+        if not messagebox.askokcancel(APP_NAME, t("oc_warn") + "\n\n" + "\n".join(lines) + "\n\n" + t("oc_confirm")):
+            return
+        errs = []
+        if p["power"]:
+            errs.append(self.nv.set_power(p["power"]))
+        errs.append(self.nv.set_core_offset(p["core"]))
+        errs.append(self.nv.set_mem_offset(p["mem"]))
+        self.app.set_fan_mode(p["fan_mode"], p["fan_manual"], p["curve"], errs)
+        errs = [e for e in errs if e]
+        o = self.app.settings.setdefault("oc", {})
+        o.update({k: v for k, v in p.items() if k != "cpu_max"})
+        save_settings(self.app.settings)
+        self.app.oc_dirty = True
+        self.applied = {"power": p["power"], "core": p["core"], "mem": p["mem"], "fan": fan}
+        if errs:
+            messagebox.showwarning(APP_NAME, t("oc_error") + "\n".join(errs))
+        else:
+            messagebox.showinfo(APP_NAME, t("oc_applied"))
+
+    def apply_cpu(self):
+        if IS_WIN and not is_admin():
+            messagebox.showwarning(APP_NAME, t("oc_need_admin"))
+            return
+        err = set_cpu_max_state(self.v_cpu.get())
+        self.app.settings.setdefault("oc", {})["cpu_max"] = self.v_cpu.get()
+        save_settings(self.app.settings)
+        self.app.oc_dirty = self.app.oc_dirty or self.v_cpu.get() < 100
+        if err:
+            messagebox.showwarning(APP_NAME, t("oc_error") + err)
+        else:
+            messagebox.showinfo(APP_NAME, t("oc_applied"))
+
+    def reset_all(self, silent=False):
+        errs = self.app.reset_hw()
+        self.v_core.set(0)
+        self.v_mem.set(0)
+        self.v_mode.set("auto")
+        self.v_cpu.set(100)
+        if self.rng:
+            self.v_power.set(self.rng["default"])
+        self.applied = {}
+        if not silent:
+            if errs:
+                messagebox.showwarning(APP_NAME, t("oc_error") + "\n".join(errs))
+            else:
+                messagebox.showinfo(APP_NAME, t("oc_reset_done"))
+
+    # ---- aggiornamento live
+    def update(self, d, h):
+        if not self.nv.ready:
+            self.status.config(text=t("oc_no_nvml") + self.nv.err, fg=C["amber"])
+        elif IS_WIN and not is_admin():
+            self.status.config(text=t("oc_need_admin"), fg=C["amber"])
+        elif self.app.fan_err:
+            self.status.config(text=t("oc_fan_err") + self.app.fan_err, fg=C["red"])
+        else:
+            a = self.applied
+            txt = (f"{a.get('power') or '-'} W | {a['core']:+d} / {a['mem']:+d} MHz | {a['fan']}"
+                   if a else t("oc_none_applied"))
+            self.status.config(text=f"{t('oc_ready')}{t('oc_status')}: {txt}", fg=C["green"])
+        g = d["gpus"][0] if d["gpus"] else {}
+        st = d.get("stats", {})
+        self.live.config(text=(
+            f"{t('oc_live')}: {fv(g.get('temp'), '{:.0f}', ' C')}  "
+            f"{fv(g.get('power'), '{:.0f}', ' W')}"
+            + (f" / {g['limit']:.0f} W" if g.get("limit") else "") + "\n"
+            f"{t('clock_core')}: {fv(g.get('core'), '{:.0f}', ' MHz')}  "
+            f"{t('clock_mem')}: {fv(g.get('mem'), '{:.0f}', ' MHz')}\n"
+            f"{t('fan')}: {fv(g.get('fan'), '{:.0f}', ' %')}  "
+            f"{t('stat_temp')}: {frange(st.get('g0_temp'), ' C')}"))
+        fans = d.get("sens", {}).get("fans") or []
+        self.fans.config(text="\n".join(f"{n[:30]:<30} {v:6.0f} RPM" for n, v in fans[:10]) or t("none"))
+
+
 # ------------------------------------------------------------------ overlay
 class Overlay(tk.Toplevel):
     def __init__(self, app):
@@ -1267,11 +2010,13 @@ class Overlay(tk.Toplevel):
         if f.get("fps"):
             lines.append(f"FPS {f['fps']:.0f}" + (f"  (1% {f['low']:.0f})" if f.get("low") else ""))
         c = d["cpu"]
-        lines.append(f"CPU {c['pct']:3.0f}%" + (f"  {c['temp']:.0f}C" if c["temp"] else ""))
+        lines.append(f"CPU {c['pct']:3.0f}%" + (f"  {c['temp']:.0f}C" if c["temp"] else "") +
+                     (f"  {c['freq'] / 1000:.1f}GHz" if c["freq"] else ""))
         if d["gpus"]:
             g = d["gpus"][0]
             lines.append(f"GPU {g.get('util') or 0:3.0f}%" + (f"  {g['temp']:.0f}C" if g.get("temp") else "") +
-                         (f"  {g['power']:.0f}W" if g.get("power") else ""))
+                         (f"  {g['power']:.0f}W" if g.get("power") else "") +
+                         (f"  {g['fan']:.0f}%fan" if g.get("fan") is not None else ""))
         r = d["ram"]
         lines.append(f"RAM {r['used'] / 2 ** 30:.1f}/{r['total'] / 2 ** 30:.0f} GB")
         self.label.config(text="\n".join(lines))
@@ -1285,10 +2030,15 @@ class App(tk.Tk):
         self.settings = load_settings()
         LANG = self.settings.get("lang") or default_lang()
         self.title(f"{APP_NAME} {APP_VERSION}")
-        self.geometry("1120x800")
-        self.minsize(980, 700)
+        self.geometry("1120x860")
+        self.minsize(980, 720)
         self.configure(bg=C["bg"])
         dark_titlebar(self)
+        # overclock / ventole
+        self.nvml = Nvml()
+        self.nvml.load()
+        self.fan_mode, self.fan_manual, self.curve = "auto", 50, FanCurve()
+        self.last_fan, self.fan_err, self.oc_dirty, self.crit_done = None, "", False, False
         self.mon = Monitor()
         self.mon.start()
         self.overlay = None
@@ -1325,10 +2075,12 @@ class App(tk.Tk):
         self.body = tk.Frame(self, bg=C["bg"])
         self.body.pack(fill="both", expand=True, padx=10, pady=(0, 10))
         self.pages = {"dash": DashboardPage(self.body), "cpu": CpuPage(self.body), "gpu": GpuPage(self.body),
-                      "ram": RamPage(self.body), "io": IoPage(self.body), "fps": FpsPage(self.body, self.mon)}
+                      "ram": RamPage(self.body), "io": IoPage(self.body), "fps": FpsPage(self.body, self.mon),
+                      "sens": SensorsPage(self.body, self.mon), "oc": OcPage(self.body, self)}
         self.nav, self.cur = {}, None
         for k in self.pages:
-            b = Btn(navf, "nav_" + k, command=lambda k=k: self.show(k))
+            b = Btn(navf, "nav_" + k, command=lambda k=k: self.show(k),
+                    accent=C["amber"] if k == "oc" else None)
             b.pack(side="left", padx=3)
             self.nav[k] = b
         self._paint_lang()
@@ -1391,6 +2143,66 @@ class App(tk.Tk):
         except Exception:  # noqa: BLE001
             pass
 
+    # ---- ventole / overclock
+    def set_fan_mode(self, mode, manual, points, errs):
+        """Imposta la modalita' ventola (auto / manual / curve). Aggiunge eventuali errori a errs."""
+        self.fan_err = ""
+        self.fan_manual, self.curve, self.last_fan = int(manual), FanCurve(points), None
+        if mode == "auto" or not self.nvml.ready:
+            self.fan_mode = "auto"
+            errs.append(self.nvml.fan_auto() if self.nvml.ready else "")
+        else:
+            self.fan_mode = mode
+            if mode == "manual":  # applicazione immediata (con i minimi di sicurezza)
+                g = self.mon.snapshot[0].get("gpus") if self.mon.snapshot[0] else None
+                temp = (g[0].get("temp") if g and g[0].get("vendor") == "nvidia" else None) or 0
+                want = safe_fan(temp, manual)
+                err = self.nvml.set_fan(want)
+                errs.append(err)
+                if err:
+                    self.fan_mode = "auto"
+                else:
+                    self.last_fan = want
+
+    def fan_step(self, d):
+        """Chiamata ogni secondo: aggiorna la velocita' ventola in modalita' manuale / curva."""
+        if self.fan_mode == "auto" or not self.nvml.ready:
+            return
+        g = d["gpus"][0] if d["gpus"] else {}
+        temp = g.get("temp") if g.get("vendor") == "nvidia" else None
+        if temp is None:  # senza temperatura non si pilota la ventola: torna al driver
+            self.fan_err = "no GPU temperature"
+            self.fan_mode, self.last_fan = "auto", None
+            self.nvml.fan_auto()
+            return
+        want = self.curve.target(temp) if self.fan_mode == "curve" else self.fan_manual
+        want = safe_fan(temp, want)
+        if self.fan_mode == "curve" and self.last_fan is not None and want < self.last_fan:
+            want = max(want, self.last_fan - 3)  # discesa graduale, niente continui saliscendi
+        if self.last_fan is None or abs(want - self.last_fan) >= 2 or (want == 100 and self.last_fan != 100):
+            err = self.nvml.set_fan(want)
+            if err:
+                self.fan_err = err
+                self.fan_mode, self.last_fan = "auto", None
+                self.nvml.fan_auto()
+            else:
+                self.last_fan = want
+
+    def reset_hw(self):
+        """Riporta tutto ai valori di fabbrica. Restituisce la lista degli errori."""
+        errs = []
+        self.fan_mode, self.last_fan, self.fan_err = "auto", None, ""
+        if self.nvml.ready:
+            rng = self.nvml.power_range()
+            errs += [self.nvml.set_core_offset(0), self.nvml.set_mem_offset(0), self.nvml.fan_auto()]
+            if rng:
+                errs.append(self.nvml.set_power(rng["default"]))
+        if self.oc_dirty and IS_WIN and self.settings.get("oc", {}).get("cpu_max", 100) < 100:
+            errs.append(set_cpu_max_state(100))
+            self.settings.setdefault("oc", {})["cpu_max"] = 100
+        self.oc_dirty = False
+        return [e for e in errs if e]
+
     def tick(self):
         try:
             d, h = self.mon.snapshot
@@ -1403,7 +2215,22 @@ class App(tk.Tk):
                     warn.append(t("alert_cpu"))
                 if any(g.get("temp") and g["temp"] >= GPU_TEMP_WARN for g in d["gpus"]):
                     warn.append(t("alert_gpu"))
-                self.alert.config(text="  |  ".join(warn))
+                g0 = d["gpus"][0] if d["gpus"] else {}
+                temp0 = g0.get("temp")
+                # protezione: temperatura critica con overclock attivo -> valori di fabbrica
+                if self.oc_dirty and temp0 and temp0 >= GPU_TEMP_CRIT and not self.crit_done and self.nvml.ready:
+                    self.crit_done = True
+                    self.nvml.set_fan(100)
+                    self.nvml.set_core_offset(0)
+                    self.nvml.set_mem_offset(0)
+                    self.fan_mode, self.last_fan = "curve", 100
+                    warn.append(t("alert_crit"))
+                elif self.crit_done and temp0 and temp0 < 80:
+                    self.crit_done = False
+                if self.crit_done:
+                    warn.append(t("alert_crit"))
+                self.alert.config(text="  |  ".join(dict.fromkeys(warn)))
+                self.fan_step(d)
         except Exception:  # noqa: BLE001
             traceback.print_exc()
         finally:
@@ -1413,6 +2240,12 @@ class App(tk.Tk):
         self.mon.running = False
         self.mon.fps.stop()
         self.mon.stop_rec()
+        try:
+            if self.nvml.ready and (self.oc_dirty or self.fan_mode != "auto") and \
+                    self.pages["oc"].v_rexit.get():
+                self.reset_hw()
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
         self.destroy()
 
 
