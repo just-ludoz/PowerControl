@@ -1,11 +1,9 @@
-PowerControl 2.0
+PowerControl 3.0
 A powerful Windows hardware monitor, performance manager, and control panel. Monitor your system metrics in real-time, manage fan curves, and safely adjust performance limits.
-
-⚠️ WARNING: Overclocking can cause instability and hardware damage. Use at your own risk.
 
 🚀 Features
 📊 Comprehensive Monitoring
-CPU: Total & per-core load, clock frequencies, temperatures, and power draw.
+CPU: Total & per-core load, clock frequencies, temperatures*, and power draw*.
 
 GPU: Full support for NVIDIA (nvidia-smi), AMD, and Intel graphics (utilization, memory, temperature, and power).
 
@@ -20,19 +18,23 @@ Safe Adjustments: Manage power states and performance limits using official, tru
 
 Fan Control: Custom fan curves to balance cooling efficiency and acoustic performance under heavy loads.
 
-⚠️ WARNING: Overclocking can cause instability and hardware damage. Use at your own risk.
+Note: CPU temperatures and certain AMD/Intel GPU sensors require LibreHardwareMonitor to be running (preferably as administrator).
 
 🛠️ Requirements
 OS: Windows 10 / 11
 
 Dependencies:
 
+LibreHardwareMonitor (required for advanced sensor readings)
+
 PresentMon (optional, for advanced in-game FPS and frame-time metrics)
 
 📦 Installation
-Download the latest release from the [suspicious link removed].
+Download the latest release.
 
-Launch PowerControl.exe (run as administrator for full hardware control and sensor access).
+Ensure LibreHardwareMonitor is running if you want full temperature and sensor tracking.
+
+Launch PowerControl.exe.
 
 📄 License
 Distributed under the MIT License. See LICENSE for more information.
