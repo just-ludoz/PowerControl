@@ -3,7 +3,7 @@ name: Crea file EXE
 on:
   workflow_dispatch: # Permette di avviarlo manualmente con un clic
   push:
-    branches: [ main ]
+    branches: [ PowerControl ]
 
 jobs:
   build:
