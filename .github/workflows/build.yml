@@ -1,0 +1,32 @@
+name: Crea file EXE
+
+on:
+  workflow_dispatch: # Permette di avviarlo manualmente con un clic
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Scarica il codice
+        uses: actions/checkout@v4
+
+      - name: Imposta Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Installa dipendenze e PyInstaller
+        run: |
+          pip install pyinstaller
+          if (Test-Path requirements.txt) { pip install -r requirements.txt }
+
+      - name: Compila in EXE
+        run: pyinstaller --onefile main.py
+
+      - name: Salva il file EXE
+        uses: actions/upload-artifact@v4
+        with:
+          name: programma-windows
+          path: dist/*.exe
