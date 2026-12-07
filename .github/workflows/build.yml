@@ -3,7 +3,7 @@ name: Crea file EXE
 on:
   workflow_dispatch: # Permette di avviarlo manualmente con un clic
   push:
-    branches: [ PowerControl ]
+    branches: [ main ]
 
 jobs:
   build:
@@ -23,7 +23,7 @@ jobs:
           if (Test-Path requirements.txt) { pip install -r requirements.txt }
 
       - name: Compila in EXE
-        run: pyinstaller --onefile main.py
+        run: pyinstaller --onefile powercontrol.py
 
       - name: Salva il file EXE
         uses: actions/upload-artifact@v4
