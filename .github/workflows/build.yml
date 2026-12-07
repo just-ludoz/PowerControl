@@ -1,7 +1,7 @@
 name: Crea file EXE
 
 on:
-  workflow_dispatch: # Permette di avviarlo manualmente con un clic
+  workflow_dispatch:
   push:
     branches: [ main ]
 
@@ -19,7 +19,7 @@ jobs:
 
       - name: Installa dipendenze e PyInstaller
         run: |
-          pip install pyinstaller
+          pip install pyinstaller psutil
           if (Test-Path requirements.txt) { pip install -r requirements.txt }
 
       - name: Compila in EXE
