@@ -19,14 +19,21 @@ jobs:
 
       - name: Installa dipendenze e PyInstaller
         run: |
+          python -m pip install --upgrade pip
           pip install pyinstaller psutil
           if (Test-Path requirements.txt) { pip install -r requirements.txt }
 
       - name: Compila in EXE
-        run: pyinstaller --onefile powercontrol 3.3.py
+        run: |
+          $argsList = @("--noconfirm", "--clean", "--onedir", "--windowed", "--noupx", "--name", "PowerControl")
+          if (Test-Path "powercontrol.ico") {
+            $argsList += @("--icon", "powercontrol.ico", "--add-data", "powercontrol.ico;.")
+          }
+          $argsList += "powercontrol 3.3.py"
+          pyinstaller @argsList
 
-      - name: Salva il file EXE
+      - name: Salva il pacchetto EXE
         uses: actions/upload-artifact@v4
         with:
-          name: programma-windows
-          path: dist/*.exe
+          name: PowerControl-windows
+          path: dist/PowerControl/
