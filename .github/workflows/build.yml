@@ -25,7 +25,7 @@ jobs:
 
       - name: Compila in EXE
         run: |
-          $argsList = @("--noconfirm", "--clean", "--onedir", "--windowed", "--noupx", "--name", "PowerControl")
+          $argsList = @("--noconfirm", "--clean", "--onefile", "--windowed", "--noupx", "--name", "PowerControl")
           if (Test-Path "powercontrol.ico") {
             $argsList += @("--icon", "powercontrol.ico", "--add-data", "powercontrol.ico;.")
           }
@@ -36,4 +36,4 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: PowerControl-windows
-          path: dist/PowerControl/
+          path: dist/PowerControl.exe
