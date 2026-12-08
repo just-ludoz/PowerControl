@@ -1,87 +1,76 @@
 PowerControl
+Real-time hardware monitor, fan control, and GPU/CPU overclocking utility for Windows.
 
-Monitor hardware in tempo reale, controllo ventole e overclock GPU/CPU per Windows.
+PowerControl is a lightweight desktop application written in Python with a Tkinter graphical interface, designed to monitor vital PC parameters, record logs, and manage power, clock speeds, and fan curves for NVIDIA and AMD graphics cards.
 
-PowerControl è un'applicazione desktop leggera scritta in Python con interfaccia grafica Tkinter, progettata per monitorare i parametri vitali del PC, registrare log e gestire potenza, frequenze e ventole delle schede video NVIDIA e AMD.
+Main Features
+Hardware Monitoring & Charts
+Overview & Live Charts: Circular gauges and real-time historical charts for CPU, GPU, RAM, and VRAM load and temperatures, with automatic calculation of minimum, maximum, and average values.
 
-Funzionalità principali
+Detailed CPU: Per-core usage and temperature, real-time clock speed, power draw, uptime, process count, and a ranking of the heaviest processes by CPU and RAM usage.
 
-Monitoraggio Hardware & Grafici
+Complete GPU: Support for NVIDIA GPUs (via nvidia-smi and Windows counters) and AMD / Intel GPUs (Windows PDH counters + sensors), displaying core temperature, hotspot, VRAM temperature, clock speeds, power draw, fan RPM/percentage, and per-engine utilization (3D, Compute, Copy, Video Encode/Decode).
 
-Panoramica e Grafici Live: indicatori circolari (gauge) e grafici storici in tempo reale per carico e temperature di CPU, GPU, RAM e VRAM, con calcolo automatico di minimo, massimo e media.
+Disks, Network & Battery: Partition storage usage, disk read/write speeds, network traffic (download/upload), and battery status.
 
-CPU dettagliata: utilizzo e temperatura per singolo core, frequenza reale, potenza assorbita, uptime, numero di processi e classifica dei processi più pesanti per CPU e RAM.
+Advanced Sensors: Automatic reading of all sensors exposed by LibreHardwareMonitor / OpenHardwareMonitor (motherboard, NVMe/SSD drives, system fans, voltages) with ACPI fallback.
 
-GPU completa: supporto per schede NVIDIA (tramite nvidia-smi e contatori Windows) e AMD / Intel (contatori Windows PDH + sensori), con temperatura core, hotspot, temperatura VRAM, clock, potenza, RPM/percentuale ventole e utilizzo per singolo motore (3D, Compute, Copy, Video Encode/Decode).
+Overclocking & Fan Control
+NVIDIA GPUs (via NVML nvml.dll): Power Limit adjustment (W), core and memory clock offsets (MHz), and automatic, manual, or custom temperature/speed fan curve control.
 
-Dischi, Rete e Batteria: spazio occupato sulle partizioni, velocità di lettura/scrittura disco, traffico di rete (download/upload) e stato della batteria.
+AMD Radeon Vega/RDNA GPUs (via ADL Overdrive8 atiadlxx.dll): Power limit adjustment (%), core/memory frequency offsets, and writing a 5-point fan curve directly to the card's firmware.
 
-Sensori avanzati: lettura automatica di tutti i sensori esposti da LibreHardwareMonitor / OpenHardwareMonitor (scheda madre, dischi NVMe/SSD, ventole di sistema, tensioni) con fallback ACPI.
+Profiles & Safety Protections:
 
-Overclock & Controllo Ventole
+Quick save and load for 3 custom profiles (settings.json).
 
-GPU NVIDIA (via NVML nvml.dll): regolazione del Power Limit (W), offset clock core e memoria (MHz), controllo ventole automatico, manuale o tramite curva temperatura/velocità personalizzata.
+Summary confirmation dialog before applying any changes.
 
-GPU AMD Radeon Vega/RDNA (via ADL Overdrive8 atiadlxx.dll): regolazione limite di potenza (%), offset frequenze core/memoria e scrittura della curva ventole a 5 punti direttamente nel firmware della scheda.
+Automatic minimum fan speed based on current temperature.
 
-Profili e Protezioni di sicurezza:
+Automatic emergency reset to factory defaults upon reaching critical temperatures (>= 92 °C) and optional automatic reset when closing the program.
 
-Salvataggio e caricamento rapido di 3 profili personalizzati (settings.json).
+CPU Limit: Maximum processor state adjustment via powercfg to lower temperatures and power consumption.
 
-Finestra di conferma riepilogativa prima di applicare qualsiasi modifica.
+Extra Tools & Optimization
+System Optimization: Built-in optimization option to streamline system performance, manage power states, and free up resources for gaming or heavy workloads.
 
-Velocità minima automatica delle ventole in base alla temperatura raggiunta.
+In-Game Overlay: Compact, transparent, always-on-top (topmost) draggable window displaying FPS, CPU, GPU, and RAM metrics.
 
-Ripristino d'emergenza automatico ai valori di fabbrica in caso di temperatura critica (>= 92 °C) e opzione di ripristino automatico alla chiusura del programma.
+FPS & Frame Time Monitoring: Optional integration with Intel PresentMon to detect average FPS, 1% lows, and frame time of the active application.
 
-Limite CPU: regolazione dello stato massimo del processore tramite powercfg per ridurre temperature e consumi.
+CSV Logging: Real-time telemetry data export to the logs/ folder.
 
-Strumenti Extra
+Multilingual: Full interface in English and Italian, switchable with a single click.
 
-Overlay in-game: finestra trasparente ridotta e sempre in primo piano (topmost), trascinabile sullo schermo, con FPS, CPU, GPU e RAM.
+Requirements & Installation
+Operating System: Windows 10 / Windows 11
 
-Monitoraggio FPS e Frame Time: integrazione opzionale con PresentMon (Intel) per rilevare FPS medi, 1% low e frame time dell'applicazione attiva.
+Python: 3.8 or higher
 
-Registrazione CSV: esportazione dei dati telemetrici in tempo reale nella cartella logs/.
+Dependencies: psutil
 
-Multilingua: interfaccia completa in Italiano e Inglese selezionabile con un clic.
-
-Requisiti e Installazione
-
-Sistema operativo: Windows 10 / Windows 11
-
-Python: 3.8 o superiore
-
-Dipendenze: psutil
-
+Bash
 pip install psutil
-
-
-Avvio da sorgente
-
+Running from Source
+Bash
 python powercontrol.py
+Administrator Privileges: Many features (NVIDIA GPU overclocking, CPU power limit, FPS capture with PresentMon, and system optimizations) require running as administrator. You can launch the script from an elevated terminal or use the "Run as admin" button directly inside the interface.
 
+Additional Sensors & FPS (Optional)
+CPU, AMD/Intel GPU temperatures, system fans, and drives: Run LibreHardwareMonitor as administrator and leave it open in the background; PowerControl will detect the sensors automatically.
 
-Permessi di amministratore: molte funzioni (overclock GPU NVIDIA, limite potenza CPU, cattura FPS con PresentMon) richiedono l'avvio come amministratore. Puoi avviare lo script da un terminale con privilegi elevati oppure usare il pulsante "Avvia come admin" direttamente nell'interfaccia.
+In-game FPS: Download PresentMon and place the executable (PresentMon*.exe) in the same folder as powercontrol.py.
 
-Sensori aggiuntivi e FPS (Opzionali)
+Compiling to .exe (PyInstaller)
+To create a standalone Windows executable while minimizing antivirus false positives:
 
-Temperature CPU, GPU AMD/Intel, ventole di sistema e dischi: avvia LibreHardwareMonitor come amministratore e lascialo aperto in background; PowerControl rileverà i sensori automaticamente.
-
-FPS in gioco: scarica PresentMon e posiziona l'eseguibile (PresentMon*.exe) nella stessa cartella di powercontrol.py.
-
-Compilazione in .exe (PyInstaller)
-
-Se desideri creare un eseguibile autonomo per Windows riducendo i falsi positivi degli antivirus:
-
+Bash
 python -m pip install pyinstaller psutil
 python -m PyInstaller --noconfirm --clean --onedir --windowed --noupx --uac-admin --name PowerControl powercontrol.py
+(Using --onedir and --noupx instead of --onefile is recommended to avoid heuristic flags from Windows Defender.)
 
+Disclaimer & License
+WARNING: Overclocking can cause system instability, crashes, and, in extreme cases, hardware damage. Apply adjustments in small increments, always monitor temperatures, and use these features at your own risk.
 
-(Si consiglia l'uso di --onedir e --noupx invece di --onefile per evitare segnalazioni euristiche da parte di Windows Defender).
-
-Avvertenze e Licenza
-
-ATTENZIONE: l'overclock può causare instabilità di sistema, crash e, in casi estremi, danni all'hardware. Utilizza queste funzioni a piccoli passi, monitorando sempre le temperature e a tuo esclusivo rischio.
-
-Distribuito sotto licenza MIT.
+Distributed under the MIT License.
