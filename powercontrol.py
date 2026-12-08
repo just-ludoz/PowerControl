@@ -1,5 +1,5 @@
 """
-PowerControl 3.0 - Monitor hardware + overclock GPU e ventole per Windows
+PowerControl 3.2 - Monitor hardware + overclock GPU (NVIDIA / AMD) e ventole per Windows
 Hardware monitor + GPU overclock / fan control for Windows.
 
 Novita' 3.0 / What's new
@@ -25,8 +25,24 @@ Funzioni gia' presenti / Existing features
 ATTENZIONE: l'overclock puo' causare instabilita' e danni all'hardware. Uso a proprio rischio.
 WARNING: overclocking can cause instability and hardware damage. Use at your own risk.
 
+WINDOWS DEFENDER / ANTIVIRUS (falsi positivi)
+  Il programma e' open source (MIT) ma fa cose che anche i malware fanno (si rilancia come admin,
+  carica DLL dei driver, scrive clock/ventole). Per ridurre le segnalazioni questo file:
+    - non usa -ExecutionPolicy Bypass ne' comandi codificati, solo query PowerShell fisse di sola lettura
+    - legge i contatori GPU con le API Windows (pdh.dll) invece che con PowerShell
+    - avvia PowerShell solo se LibreHardwareMonitor e' in esecuzione (o per il fallback)
+  Se generi un .exe con PyInstaller (cosi' e' meno sospetto):
+    python -m pip install pyinstaller psutil
+    python -m PyInstaller --noconfirm --clean --onedir --windowed --noupx --uac-admin ^
+        --name PowerControl powercontrol.py
+    (usa --onedir, NON --onefile; niente UPX; poi firma l'exe e invialo a Microsoft come falso
+     positivo: https://www.microsoft.com/wdsi/filesubmission )
+  Per capire cosa ha rilevato Defender: Sicurezza di Windows > Cronologia protezione.
+  Eseguito da sorgente (python powercontrol.py) di solito non genera avvisi.
+
 Dipendenze / Requirements:  pip install psutil
-Overclock: GPU NVIDIA con driver recente (nvml.dll) + avvio come amministratore.
+Overclock: GPU NVIDIA (driver recente, nvml.dll, avvio come amministratore) oppure AMD Radeon
+  Vega/RDNA (driver Adrenalin con Tuning abilitato, atiadlxx.dll).
 Licenza / License: MIT
 """
 import collections
@@ -48,7 +64,7 @@ from tkinter import messagebox
 import psutil
 
 APP_NAME = "PowerControl"
-APP_VERSION = "3.0"
+APP_VERSION = "3.2"
 BASE = os.path.dirname(sys.executable if getattr(sys, "frozen", False) else os.path.abspath(__file__))
 SETTINGS_FILE = os.path.join(BASE, "settings.json")
 LOG_DIR = os.path.join(BASE, "logs")
@@ -59,8 +75,8 @@ CPU_TEMP_WARN = 90   # gradi C: avviso visivo
 GPU_TEMP_WARN = 85
 GPU_TEMP_CRIT = 92   # con overclock attivo: ripristino automatico dei valori
 
-LUID_RE = re.compile(r"luid_(0x[0-9a-fA-F]+_0x[0-9a-fA-F]+)")
-ENG_RE = re.compile(r"engtype_([A-Za-z0-9]+)")
+LUID_RE = re.compile(r"luid_(0x[0-9a-fA-F]+_0x[0-9a-fA-F]+)", re.I)
+ENG_RE = re.compile(r"engtype_([A-Za-z0-9]+)", re.I)
 CORE_RE = re.compile(r"core #(\d+)")
 
 DEFAULT_CURVE = [(40, 30), (55, 40), (65, 55), (75, 75), (85, 100)]
@@ -130,9 +146,12 @@ TR = {
                    "la ventola puo' restare in manuale: riavvia PowerControl e premi Ripristina.",
         "oc_need_admin": "Servono i permessi di amministratore per modificare clock, potenza e ventole. "
                          "Usa il pulsante 'Avvia come admin'.",
-        "oc_no_nvml": "Overclock non disponibile: serve una GPU NVIDIA con driver recente (nvml.dll). ",
+        "oc_no_nvml": "Overclock non disponibile: serve una GPU NVIDIA (driver recente, nvml.dll) oppure una AMD Radeon Vega/RDNA con driver Adrenalin e Tuning abilitato. ",
+        "oc_power_w": "Limite di potenza (W)", "oc_power_pct": "Limite di potenza (% rispetto al default)",
+        "oc_fan_note_hw": "Su AMD la curva viene scritta nel firmware della scheda: resta attiva anche se chiudi PowerControl, finche' non premi Ripristina o riavvii il PC. L'ultimo punto e' sempre al 100% per sicurezza.",
+        "oc_amd_tuning": "Tuning non abilitato nel driver AMD: attivalo in Radeon Software > Prestazioni > Ottimizzazione, poi riavvia PowerControl. ",
         "oc_ready": "Overclock pronto (NVIDIA NVML). ",
-        "oc_gpu": "GPU NVIDIA", "oc_power": "Limite di potenza (W)",
+        "oc_gpu": "GPU (NVIDIA / AMD)",
         "oc_core": "Offset clock core (MHz)", "oc_mem": "Offset clock memoria (MHz)",
         "oc_fan": "Ventole GPU", "oc_fan_auto": "Automatico (driver)", "oc_fan_manual": "Manuale",
         "oc_fan_curve": "Curva", "oc_fan_pct": "Velocita' manuale (%)",
@@ -205,9 +224,12 @@ TR = {
                    "may stay in manual mode: restart PowerControl and press Reset.",
         "oc_need_admin": "Administrator rights are required to change clocks, power and fans. "
                          "Use the 'Run as admin' button.",
-        "oc_no_nvml": "Overclock unavailable: an NVIDIA GPU with a recent driver (nvml.dll) is required. ",
+        "oc_no_nvml": "Overclock unavailable: an NVIDIA GPU (recent driver, nvml.dll) or an AMD Radeon Vega/RDNA with Adrenalin driver and Tuning enabled is required. ",
+        "oc_power_w": "Power limit (W)", "oc_power_pct": "Power limit (% vs default)",
+        "oc_fan_note_hw": "On AMD the curve is written to the card's firmware: it stays active even if you close PowerControl, until you press Reset or reboot. The last point is always at 100% for safety.",
+        "oc_amd_tuning": "Tuning is not enabled in the AMD driver: enable it in Radeon Software > Performance > Tuning, then restart PowerControl. ",
         "oc_ready": "Overclock ready (NVIDIA NVML). ",
-        "oc_gpu": "NVIDIA GPU", "oc_power": "Power limit (W)",
+        "oc_gpu": "GPU (NVIDIA / AMD)",
         "oc_core": "Core clock offset (MHz)", "oc_mem": "Memory clock offset (MHz)",
         "oc_fan": "GPU fans", "oc_fan_auto": "Automatic (driver)", "oc_fan_manual": "Manual",
         "oc_fan_curve": "Curve", "oc_fan_pct": "Manual speed (%)",
@@ -267,8 +289,8 @@ def sh(cmd, timeout=10):
 
 
 def ps(command, timeout=15):
-    return sh(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-               "-Command", command], timeout)
+    # solo comandi di sola lettura e fissi (nessun -EncodedCommand, nessun -ExecutionPolicy Bypass)
+    return sh(["powershell", "-NoProfile", "-NonInteractive", "-Command", command], timeout)
 
 
 def is_admin():
@@ -403,7 +425,32 @@ def cpu_name():
     return platform.processor() or "CPU"
 
 
+def gpu_names_registry():
+    """Nomi delle schede video dal registro (nessun processo esterno)."""
+    names = []
+    if not IS_WIN:
+        return names
+    try:
+        import winreg
+        base = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11cd-be10-08002be10318}"
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base) as k:
+            for i in range(winreg.QueryInfoKey(k)[0]):
+                try:
+                    with winreg.OpenKey(k, winreg.EnumKey(k, i)) as sk:
+                        d = str(winreg.QueryValueEx(sk, "DriverDesc")[0]).strip()
+                        if d and d not in names:
+                            names.append(d)
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    return names
+
+
 def gpu_names():
+    names = gpu_names_registry()
+    if names:
+        return names
     rc, out = ps("Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name }")
     return [x.strip() for x in out.splitlines() if x.strip()] if rc == 0 else []
 
@@ -471,9 +518,99 @@ def nvidia_info():
             "fan_rpm": None, "driver": v[10], "hotspot": None, "memjunc": None, "eng": None}
 
 
+def _build_adapters(eng_items, mem_items):
+    """[(nome istanza, %)] e [(nome istanza, byte)] -> {luid: {util, vram, eng}}."""
+    eng = {}
+    for name, util in eng_items:
+        a, b = LUID_RE.search(name or ""), ENG_RE.search(name or "")
+        if a and b:
+            slot = eng.setdefault(a.group(1).lower(), {})
+            k = b.group(1).lower()
+            slot[k] = slot.get(k, 0.0) + (util or 0.0)
+    ad = {k: {"util": min(100.0, max(v.values())), "vram": 0.0,
+              "eng": {n: min(100.0, x) for n, x in v.items()}} for k, v in eng.items()}
+    for name, used in mem_items:
+        a = LUID_RE.search(name or "")
+        if a:
+            ad.setdefault(a.group(1).lower(), {"util": 0.0, "vram": 0.0, "eng": {}})["vram"] = used or 0.0
+    return ad
+
+
+class _PdhFmt(ctypes.Structure):  # PDH_FMT_COUNTERVALUE (formato double)
+    _fields_ = [("CStatus", ctypes.c_ulong), ("value", ctypes.c_double)]
+
+
+class _PdhItem(ctypes.Structure):  # PDH_FMT_COUNTERVALUE_ITEM_W
+    _fields_ = [("szName", ctypes.c_wchar_p), ("fmt", _PdhFmt)]
+
+
+class PdhGpu:
+    """Contatori prestazioni GPU di Windows via pdh.dll (nomi inglesi, qualsiasi lingua, nessun
+    processo esterno). Genera un'eccezione se non disponibili: il chiamante usa il fallback."""
+    MORE_DATA = 0x800007D2
+
+    def __init__(self):
+        self.lib = ctypes.WinDLL("pdh.dll")
+        for fn in ("PdhOpenQueryW", "PdhAddEnglishCounterW", "PdhCollectQueryData",
+                   "PdhGetFormattedCounterArrayW", "PdhCloseQuery"):
+            getattr(self.lib, fn).restype = ctypes.c_ulong
+        self.q, self.he, self.hm = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+        if self.lib.PdhOpenQueryW(None, 0, ctypes.byref(self.q)) != 0:
+            raise OSError("PdhOpenQuery")
+        if self.lib.PdhAddEnglishCounterW(self.q, r"\GPU Engine(*)\Utilization Percentage", 0,
+                                          ctypes.byref(self.he)) != 0 or \
+           self.lib.PdhAddEnglishCounterW(self.q, r"\GPU Adapter Memory(*)\Dedicated Usage", 0,
+                                          ctypes.byref(self.hm)) != 0:
+            self.close()
+            raise OSError("GPU counters not available")
+        self.lib.PdhCollectQueryData(self.q)
+
+    def close(self):
+        try:
+            self.lib.PdhCloseQuery(self.q)
+        except Exception:  # noqa: BLE001
+            pass
+
+    @staticmethod
+    def parse_items(buf, count):
+        items = (_PdhItem * count).from_buffer(buf)
+        return [(it.szName or "", it.fmt.value) for it in items if it.fmt.CStatus <= 1]
+
+    def _array(self, handle):
+        size, cnt = ctypes.c_ulong(0), ctypes.c_ulong(0)
+        rc = self.lib.PdhGetFormattedCounterArrayW(handle, 0x200, ctypes.byref(size), ctypes.byref(cnt), None)
+        if rc != self.MORE_DATA or not size.value:
+            return []
+        buf = ctypes.create_string_buffer(size.value)
+        rc = self.lib.PdhGetFormattedCounterArrayW(handle, 0x200, ctypes.byref(size), ctypes.byref(cnt), buf)
+        return self.parse_items(buf, cnt.value) if rc == 0 and cnt.value else []
+
+    def read(self):
+        if self.lib.PdhCollectQueryData(self.q) != 0:
+            return None
+        return _build_adapters(self._array(self.he), self._array(self.hm))
+
+
+_PDH = {"obj": None, "bad": False, "empty": 0}
+
+
 def read_gpu_counters():
-    """Utilizzo (totale e per motore) e VRAM per adattatore via contatori prestazioni di Windows
-    (classi WMI con nomi inglesi: funzionano con qualsiasi lingua e GPU)."""
+    """Utilizzo (totale e per motore) e VRAM per adattatore. Prima le API Windows (pdh.dll),
+    se non funzionano il vecchio metodo via PowerShell/WMI."""
+    if IS_WIN and not _PDH["bad"]:
+        try:
+            if _PDH["obj"] is None:
+                _PDH["obj"] = PdhGpu()
+            r = _PDH["obj"].read()
+            if r is not None:
+                _PDH["empty"] = 0 if r else _PDH["empty"] + 1
+                if r or _PDH["empty"] < 6:   # i primi campioni dei contatori a tasso sono vuoti
+                    return r
+        except Exception:  # noqa: BLE001
+            pass
+        _PDH["bad"] = True
+        if _PDH["obj"]:
+            _PDH["obj"].close()
     cmd = ("$e = Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine "
            "| Select-Object Name,UtilizationPercentage; "
            "$m = Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUAdapterMemory "
@@ -486,22 +623,8 @@ def read_gpu_counters():
         j = json.loads(out)
     except ValueError:
         return None
-    eng = {}
-    for e in j.get("e") or []:
-        name = e.get("Name") or ""
-        a, b = LUID_RE.search(name), ENG_RE.search(name)
-        if a and b:
-            slot = eng.setdefault(a.group(1), {})
-            k = b.group(1).lower()
-            slot[k] = slot.get(k, 0.0) + (num(e.get("UtilizationPercentage")) or 0.0)
-    ad = {k: {"util": min(100.0, max(v.values())), "vram": 0.0,
-              "eng": {n: min(100.0, x) for n, x in v.items()}} for k, v in eng.items()}
-    for m in j.get("m") or []:
-        a = LUID_RE.search(m.get("Name") or "")
-        if a:
-            ad.setdefault(a.group(1), {"util": 0.0, "vram": 0.0, "eng": {}})["vram"] = \
-                num(m.get("DedicatedUsage")) or 0.0
-    return ad
+    return _build_adapters([(e.get("Name"), num(e.get("UtilizationPercentage"))) for e in j.get("e") or []],
+                           [(m.get("Name"), num(m.get("DedicatedUsage"))) for m in j.get("m") or []])
 
 
 def match_nv_luid(adapters, nv_used_mb):
@@ -632,6 +755,15 @@ def parse_sensors(items):
     return r
 
 
+def lhm_running():
+    """True se LibreHardwareMonitor / OpenHardwareMonitor e' in esecuzione (evita PowerShell inutili)."""
+    try:
+        return any((p.info["name"] or "").lower().startswith(("librehardwaremonitor", "openhardwaremonitor"))
+                   for p in psutil.process_iter(["name"]))
+    except Exception:  # noqa: BLE001
+        return True
+
+
 def read_lhm():
     for ns in ("root/LibreHardwareMonitor", "root/OpenHardwareMonitor"):
         rc, out = ps(f"Get-CimInstance -Namespace {ns} -ClassName Sensor -ErrorAction Stop "
@@ -663,6 +795,9 @@ def read_acpi_temp():
 class Nvml:
     """Wrapper minimale di nvml.dll (installata col driver NVIDIA).
     Tutti i metodi 'set_*' restituiscono "" se riusciti, altrimenti il testo dell'errore."""
+
+    vendor, label, software_fan, needs_admin = "nvidia", "NVIDIA NVML", True, True
+    power_unit, core_limits, mem_limits, gpu_name = "W", (-200, 300), (-500, 1000), ""
 
     PATHS = (r"C:\Windows\System32\nvml.dll",
              r"C:\Program Files\NVIDIA Corporation\NVSMI\nvml.dll", "nvml.dll")
@@ -756,6 +891,19 @@ class Nvml:
                 return err
         return ""
 
+    def reset_all(self):
+        """Valori di fabbrica: offset a 0, potenza di default, ventole al driver."""
+        rng = self.power_range()
+        errs = [self.set_core_offset(0), self.set_mem_offset(0), self.fan_auto()]
+        if rng:
+            errs.append(self.set_power(rng["default"]))
+        return [e for e in errs if e]
+
+    def emergency(self):
+        self.set_fan(100)
+        self.set_core_offset(0)
+        self.set_mem_offset(0)
+
 
 class FanCurve:
     def __init__(self, points=None):
@@ -786,6 +934,260 @@ def safe_fan(temp, pct):
     if temp >= 65:
         return max(pct, 40)
     return pct
+
+
+# ------------------------------------------------------------------ overclock (AMD ADL, Overdrive8)
+class _AdapterInfo(ctypes.Structure):  # AdapterInfo (adl_structures.h), ADL_MAX_PATH = 256
+    _fields_ = [("iSize", ctypes.c_int), ("iAdapterIndex", ctypes.c_int), ("strUDID", ctypes.c_char * 256),
+                ("iBusNumber", ctypes.c_int), ("iDeviceNumber", ctypes.c_int),
+                ("iFunctionNumber", ctypes.c_int), ("iVendorID", ctypes.c_int),
+                ("strAdapterName", ctypes.c_char * 256), ("strDisplayName", ctypes.c_char * 256),
+                ("iPresent", ctypes.c_int), ("iExist", ctypes.c_int),
+                ("strDriverPath", ctypes.c_char * 256), ("strDriverPathExt", ctypes.c_char * 256),
+                ("strPNPString", ctypes.c_char * 256), ("iOSDisplayIndex", ctypes.c_int)]
+
+
+class _OD8Init(ctypes.Structure):  # ADLOD8SingleInitSetting: featureID, minValue, maxValue, defaultValue
+    _fields_ = [("featureID", ctypes.c_int), ("minValue", ctypes.c_int),
+                ("maxValue", ctypes.c_int), ("defaultValue", ctypes.c_int)]
+
+
+# indici di ADLOD8SettingId (adl_defines.h)
+OD8_GFX_MAX, OD8_UCLK_MAX, OD8_POWER = 0, 8, 9
+OD8_FAN_T = (19, 21, 23, 25, 27)   # OD8_FAN_CURVE_TEMPERATURE_1..5
+OD8_FAN_S = (20, 22, 24, 26, 28)   # OD8_FAN_CURVE_SPEED_1..5
+ADL_ERRORS = {-1: "generic error", -2: "ADL not initialised", -3: "invalid parameter",
+              -4: "invalid parameter size", -8: "not supported", -9: "null pointer",
+              -10: "adapter disabled", -20: "set incomplete (some values refused)",
+              -23: "administrator rights required", -27: "GPU in use"}
+
+
+class AmdOd8:
+    """Overclock AMD Radeon (Vega / RDNA) tramite ADL Overdrive8 (atiadlxx.dll, installata dal driver).
+    Stessa interfaccia di Nvml. La curva ventola viene scritta nel firmware della scheda."""
+
+    vendor, label, software_fan, needs_admin = "amd", "AMD ADL Overdrive8", False, False
+    power_unit = "%"
+
+    def __init__(self):
+        self.lib = self.ctx = self.idx = self._libc = self._cb = None
+        self.err, self.ready, self.gpu_name, self.od_enabled = "", False, "", True
+        self.core_limits, self.mem_limits, self.fans = (-200, 200), (-200, 200), 0
+        self._init, self._caps = [], 0
+
+    def load(self):
+        if not IS_WIN:
+            self.err = "Windows only"
+            return False
+        root = os.environ.get("SystemRoot", r"C:\Windows")
+        for dll in (os.path.join(root, "System32", "atiadlxx.dll"), "atiadlxx.dll", "atiadlxy.dll"):
+            try:
+                self.lib = ctypes.CDLL(dll)
+                break
+            except OSError:
+                self.lib = None
+        if self.lib is None:
+            self.err = "atiadlxx.dll not found (no AMD driver)"
+            return False
+        try:
+            self._libc = ctypes.cdll.msvcrt
+            self._libc.malloc.restype, self._libc.malloc.argtypes = ctypes.c_void_p, [ctypes.c_size_t]
+            self._libc.free.argtypes = [ctypes.c_void_p]
+            self._cb = ctypes.WINFUNCTYPE(ctypes.c_void_p, ctypes.c_int)(lambda size: self._libc.malloc(size))
+            ctx = ctypes.c_void_p()
+            rc = self.lib.ADL2_Main_Control_Create(self._cb, 1, ctypes.byref(ctx))
+            if rc != 0:
+                raise OSError("ADL init failed: " + self._msg(rc))
+            self.ctx = ctx
+            n = ctypes.c_int()
+            self.lib.ADL2_Adapter_NumberOfAdapters_Get(ctx, ctypes.byref(n))
+            if n.value <= 0:
+                raise OSError("no AMD adapters")
+            arr = (_AdapterInfo * n.value)()
+            self.lib.ADL2_Adapter_AdapterInfo_Get(ctx, arr, ctypes.sizeof(arr))
+            cands, seen = [], set()
+            for a in arr:
+                if a.iVendorID != 0x1002 or a.iBusNumber < 0 or a.iBusNumber in seen:
+                    continue
+                seen.add(a.iBusNumber)
+                sup, en, ver = ctypes.c_int(), ctypes.c_int(), ctypes.c_int()
+                if self.lib.ADL2_Overdrive_Caps(ctx, a.iAdapterIndex, ctypes.byref(sup), ctypes.byref(en),
+                                                ctypes.byref(ver)) != 0:
+                    continue
+                if ver.value == 8 and sup.value:
+                    name = a.strAdapterName.decode(errors="replace").strip("\x00 ")
+                    cands.append(("graphics" in name.lower(), a.iAdapterIndex, name, bool(en.value)))
+            if not cands:
+                raise OSError("no Radeon with Overdrive8 (Vega/RDNA) found")
+            cands.sort()  # le schede dedicate prima delle iGPU
+            _, self.idx, self.gpu_name, self.od_enabled = cands[0]
+            self._init, _cur, self._caps = self._read()
+            g = self._get(OD8_GFX_MAX)
+            if g:
+                self.core_limits = (max(g[1] - g[3], -300), min(g[2] - g[3], 300))
+            m = self._get(OD8_UCLK_MAX)
+            if m:
+                self.mem_limits = (max(m[1] - m[3], -300), min(m[2] - m[3], 500))
+            self.fans = 1 if self._get(OD8_FAN_T[0]) else 0
+        except Exception as e:  # noqa: BLE001
+            self.err = str(e)
+            self.close()
+            return False
+        self.ready = True
+        return True
+
+    def close(self):
+        try:
+            if self.lib and self.ctx:
+                self.lib.ADL2_Main_Control_Destroy(self.ctx)
+        except Exception:  # noqa: BLE001
+            pass
+        self.ctx = None
+
+    @staticmethod
+    def _msg(rc):
+        return ADL_ERRORS.get(rc, f"ADL error {rc}")
+
+    def _free(self, ptr):
+        try:
+            self._libc.free(ctypes.cast(ptr, ctypes.c_void_p).value)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _read(self):
+        """(tabella init [(featureID,min,max,default)], valori correnti, capabilities)."""
+        caps, n = ctypes.c_int(), ctypes.c_int(128)
+        ptr = ctypes.POINTER(_OD8Init)()
+        rc = self.lib.ADL2_Overdrive8_Init_SettingX2_Get(self.ctx, self.idx, ctypes.byref(caps),
+                                                         ctypes.byref(n), ctypes.byref(ptr))
+        if rc != 0 or not ptr:
+            raise OSError(self._msg(rc))
+        k = n.value
+        if not 0 < k <= 512:
+            self._free(ptr)
+            raise OSError("unexpected Overdrive8 table size")
+        init = [(ptr[i].featureID, ptr[i].minValue, ptr[i].maxValue, ptr[i].defaultValue) for i in range(k)]
+        self._free(ptr)
+        n2, p2 = ctypes.c_int(128), ctypes.POINTER(ctypes.c_int)()
+        rc = self.lib.ADL2_Overdrive8_Current_SettingX2_Get(self.ctx, self.idx, ctypes.byref(n2), ctypes.byref(p2))
+        if rc != 0 or not p2:
+            raise OSError(self._msg(rc))
+        if not 0 < n2.value <= 512:
+            self._free(p2)
+            raise OSError("unexpected Overdrive8 table size")
+        cur = [p2[i] for i in range(n2.value)]
+        self._free(p2)
+        return init, cur, caps.value
+
+    def _get(self, i):
+        """(featureID,min,max,default) se la funzione e' supportata dalla scheda, altrimenti None."""
+        if i >= len(self._init):
+            return None
+        f = self._init[i]
+        return f if f[0] and (self._caps & f[0]) and f[2] > f[1] else None
+
+    def _write(self, changes):
+        """changes: {indice: (valore, reset)}. Invia l'intera tabella con i valori correnti, come fa
+        l'esempio ufficiale AMD, modificando solo le voci richieste. Restituisce "" o l'errore."""
+        try:
+            _i, cur, _c = self._read()
+        except OSError as e:
+            return str(e)
+        n = len(cur)
+        buf = (ctypes.c_int * (1 + 3 * n))()
+        buf[0] = n
+        for i in range(n):
+            buf[1 + 3 * i], buf[2 + 3 * i], buf[3 + 3 * i] = 1, 0, cur[i]
+        done = 0
+        for i, (v, reset) in changes.items():
+            if i < n and self._get(i):
+                buf[2 + 3 * i], buf[3 + 3 * i] = (1 if reset else 0), int(v)
+                done += 1
+        if not done:
+            return "not supported by this GPU/driver"
+        out = (ctypes.c_int * (1 + n))()
+        out[0] = n
+        rc = self.lib.ADL2_Overdrive8_Setting_Set(self.ctx, self.idx, buf, out)
+        return "" if rc >= 0 else self._msg(rc)
+
+    def _current(self, i):
+        try:
+            cur = self._read()[1]
+            return cur[i] if i < len(cur) else None
+        except OSError:
+            return None
+
+    # ---- interfaccia comune
+    def power_range(self):
+        f = self._get(OD8_POWER)
+        if not f:
+            return None
+        cur = self._current(OD8_POWER)
+        return {"min": f[1], "max": f[2], "default": f[3], "cur": f[3] if cur is None else cur}
+
+    def set_power(self, pct):
+        f = self._get(OD8_POWER)
+        if not f:
+            return "not supported by this GPU/driver"
+        v = int(clamp(pct, f[1], f[2]))
+        return self._write({OD8_POWER: (v, v == f[3])})
+
+    def _offset(self, idx, off):
+        f = self._get(idx)
+        if not f:
+            return "not supported by this GPU/driver"
+        return self._write({idx: (int(clamp(f[3] + off, f[1], f[2])), off == 0)})
+
+    def set_core_offset(self, mhz):
+        return self._offset(OD8_GFX_MAX, mhz)
+
+    def set_mem_offset(self, mhz):
+        return self._offset(OD8_UCLK_MAX, mhz)
+
+    def _fan_changes(self, pts):
+        ch, prev = {}, -1
+        for k, (tp, sp) in enumerate(pts[:5]):
+            ft, fs = self._get(OD8_FAN_T[k]), self._get(OD8_FAN_S[k])
+            if not ft or not fs:
+                return None
+            tv = int(clamp(max(tp, prev + 1), ft[1], ft[2]))
+            prev = tv
+            ch[OD8_FAN_T[k]], ch[OD8_FAN_S[k]] = (tv, False), (int(clamp(sp, fs[1], fs[2])), False)
+        return ch
+
+    def apply_fan(self, mode, manual, points):
+        """Scrive nella scheda una curva a 5 punti (manuale = curva piatta). Minimi di sicurezza
+        come per NVIDIA e ultimo punto sempre al 100%: oltre l'ultima temperatura la scheda
+        mantiene la velocita' dell'ultimo punto."""
+        base = [(40, manual), (55, manual), (65, manual), (75, manual), (85, manual)] if mode == "manual" \
+            else sorted((int(a), int(b)) for a, b in points)
+        if len(base) < 5:
+            return "fan curve needs 5 points"
+        pts = [(tp, safe_fan(tp, sp)) for tp, sp in base[:5]]
+        pts[-1] = (pts[-1][0], 100)
+        ch = self._fan_changes(pts)
+        return "fan curve not supported by this GPU/driver" if ch is None else self._write(ch)
+
+    def _reset_changes(self, with_fan=True):
+        idxs = (OD8_GFX_MAX, OD8_UCLK_MAX, OD8_POWER) + (OD8_FAN_T + OD8_FAN_S if with_fan else ())
+        return {i: (self._get(i)[3], True) for i in idxs if self._get(i)}
+
+    def fan_auto(self):
+        ch = {i: v for i, v in self._reset_changes().items() if i in OD8_FAN_T + OD8_FAN_S}
+        return self._write(ch) if ch else ""
+
+    def reset_all(self):
+        ch = self._reset_changes()
+        err = self._write(ch) if ch else ""
+        return [err] if err else []
+
+    def emergency(self):
+        ch = self._reset_changes(with_fan=False)
+        fan = self._fan_changes([(40, 100), (55, 100), (65, 100), (75, 100), (85, 100)])
+        if fan:
+            ch.update(fan)
+        if ch:
+            self._write(ch)
 
 
 def set_cpu_max_state(pct):
@@ -996,18 +1398,20 @@ class Monitor(threading.Thread):
 
     # ---- thread secondari (lenti)
     def _sensor_loop(self):
+        acpi, last_acpi = None, 0.0
         while self.running:
-            s = read_lhm()
+            s = read_lhm() if (not IS_WIN or lhm_running()) else {}
             if s:
                 s["source"] = "lhm"
                 for _g, _n, _typ, val, ident in s["all"]:
                     if _typ != "temperature" or val > 0:
                         self.stats.add("s:" + ident, val)
             else:
-                tmp = read_acpi_temp()
-                s = {"cpu_temp": tmp, "source": "acpi" if tmp else None, "all": [], "fans": []}
+                if IS_WIN and time.time() - last_acpi > 30:   # query ACPI rara: raramente disponibile
+                    acpi, last_acpi = read_acpi_temp(), time.time()
+                s = {"cpu_temp": acpi, "source": "acpi" if acpi else None, "all": [], "fans": []}
             self.sensors = s
-            time.sleep(3 if s.get("source") == "lhm" else 10)
+            time.sleep(3 if s.get("source") == "lhm" else 5)
 
     def _gpu_counter_loop(self):
         while self.running:
@@ -1742,9 +2146,9 @@ class OcPage(tk.Frame):
 
     def __init__(self, master, app):
         super().__init__(master, bg=C["bg"])
-        self.app, self.nv = app, app.nvml
+        self.app, self.be = app, app.be
         o = app.settings.setdefault("oc", {})
-        self.rng = self.nv.power_range() if self.nv.ready else None
+        self.rng = self.be.power_range() if self.be.ready else None
         self.applied = {}
 
         self.status = tk.Label(self, text="", bg=C["bg"], fg=C["amber"], font=F_SMALL,
@@ -1761,14 +2165,17 @@ class OcPage(tk.Frame):
 
         # ---- GPU: potenza e offset
         pmin, pmax = (self.rng["min"], self.rng["max"]) if self.rng else (50, 450)
-        pdef = o.get("power") or (self.rng["cur"] if self.rng else 100)
+        pdef = o.get("power") if o.get("power") is not None else (self.rng["cur"] if self.rng else 100)
+        clo, chi = self.be.core_limits
+        mlo, mhi = self.be.mem_limits
         self.v_power = tk.IntVar(value=int(clamp(pdef, pmin, pmax)))
-        self.v_core = tk.IntVar(value=int(o.get("core", 0)))
-        self.v_mem = tk.IntVar(value=int(o.get("mem", 0)))
-        self.sliders = [self._slider(left, "oc_power", self.v_power, pmin, pmax, 1),
-                        self._slider(left, "oc_core", self.v_core, -200, 300, 5),
-                        self._slider(left, "oc_mem", self.v_mem, -500, 1000, 10)]
-        if not self.nv.ready:
+        self.v_core = tk.IntVar(value=int(clamp(o.get("core", 0), clo, chi)))
+        self.v_mem = tk.IntVar(value=int(clamp(o.get("mem", 0), mlo, mhi)))
+        pkey = "oc_power_pct" if self.be.power_unit == "%" else "oc_power_w"
+        self.sliders = [self._slider(left, pkey, self.v_power, pmin, pmax, 1),
+                        self._slider(left, "oc_core", self.v_core, clo, chi, 5),
+                        self._slider(left, "oc_mem", self.v_mem, mlo, mhi, 5 if self.be.vendor == "amd" else 10)]
+        if not self.be.ready:
             for s in self.sliders:
                 s.config(state="disabled")
         elif not self.rng:
@@ -1818,8 +2225,11 @@ class OcPage(tk.Frame):
                     tk.Label(r, text="C  ->", bg=C["panel"], fg=C["dim"], font=F_SMALL).pack(side="left", padx=(0, 6))
             tk.Label(r, text="%", bg=C["panel"], fg=C["dim"], font=F_SMALL).pack(side="left")
             self.curve_vars.append((vt, vp))
-        if not self.nv.ready:
+        if not self.be.ready:
             self.s_fan.config(state="disabled")
+        if not self.be.software_fan:
+            lbl(right, "oc_fan_note_hw", fg=C["dim"], wraplength=470, justify="left").pack(
+                anchor="w", padx=10, pady=(6, 0))
         self.live = tk.Label(right, text="", bg=C["panel"], fg=C["green"], font=F_MONO, justify="left")
         self.live.pack(anchor="w", padx=10, pady=(8, 8))
 
@@ -1861,7 +2271,7 @@ class OcPage(tk.Frame):
         return FanCurve(pts or DEFAULT_CURVE).points
 
     def _set_vars(self, p):
-        if p.get("power") and self.rng:
+        if p.get("power") is not None and self.rng:
             self.v_power.set(int(clamp(p["power"], self.rng["min"], self.rng["max"])))
         self.v_core.set(int(p.get("core", 0)))
         self.v_mem.set(int(p.get("mem", 0)))
@@ -1889,11 +2299,14 @@ class OcPage(tk.Frame):
 
     # ---- applicazione
     def _precheck(self):
-        if not self.nv.ready:
-            messagebox.showerror(APP_NAME, t("oc_no_nvml") + self.nv.err)
+        if not self.be.ready:
+            messagebox.showerror(APP_NAME, t("oc_no_nvml") + self.be.err)
             return False
-        if IS_WIN and not is_admin():
+        if IS_WIN and self.be.needs_admin and not is_admin():
             messagebox.showwarning(APP_NAME, t("oc_need_admin"))
+            return False
+        if not getattr(self.be, "od_enabled", True):
+            messagebox.showwarning(APP_NAME, t("oc_amd_tuning"))
             return False
         return True
 
@@ -1903,16 +2316,16 @@ class OcPage(tk.Frame):
         p = self.gather()
         fan = {"auto": t("oc_fan_auto"), "manual": f"{t('oc_fan_manual')} {p['fan_manual']}%",
                "curve": t("oc_fan_curve") + " " + " ".join(f"{a}C:{b}%" for a, b in p["curve"])}[p["fan_mode"]]
-        lines = ([f"{t('oc_conf_power')}: {p['power']} W"] if p["power"] else []) + [
+        lines = ([f"{t('oc_conf_power')}: {p['power']} {self.be.power_unit}"] if p["power"] is not None else []) + [
             f"{t('oc_conf_core')}: {p['core']:+d} MHz", f"{t('oc_conf_mem')}: {p['mem']:+d} MHz",
             f"{t('oc_conf_fan')}: {fan}"]
         if not messagebox.askokcancel(APP_NAME, t("oc_warn") + "\n\n" + "\n".join(lines) + "\n\n" + t("oc_confirm")):
             return
         errs = []
-        if p["power"]:
-            errs.append(self.nv.set_power(p["power"]))
-        errs.append(self.nv.set_core_offset(p["core"]))
-        errs.append(self.nv.set_mem_offset(p["mem"]))
+        if p["power"] is not None:
+            errs.append(self.be.set_power(p["power"]))
+        errs.append(self.be.set_core_offset(p["core"]))
+        errs.append(self.be.set_mem_offset(p["mem"]))
         self.app.set_fan_mode(p["fan_mode"], p["fan_manual"], p["curve"], errs)
         errs = [e for e in errs if e]
         o = self.app.settings.setdefault("oc", {})
@@ -1955,17 +2368,21 @@ class OcPage(tk.Frame):
 
     # ---- aggiornamento live
     def update(self, d, h):
-        if not self.nv.ready:
-            self.status.config(text=t("oc_no_nvml") + self.nv.err, fg=C["amber"])
-        elif IS_WIN and not is_admin():
+        if not self.be.ready:
+            self.status.config(text=t("oc_no_nvml") + self.be.err, fg=C["amber"])
+        elif IS_WIN and self.be.needs_admin and not is_admin():
             self.status.config(text=t("oc_need_admin"), fg=C["amber"])
+        elif not getattr(self.be, "od_enabled", True):
+            self.status.config(text=t("oc_amd_tuning"), fg=C["amber"])
         elif self.app.fan_err:
             self.status.config(text=t("oc_fan_err") + self.app.fan_err, fg=C["red"])
         else:
             a = self.applied
-            txt = (f"{a.get('power') or '-'} W | {a['core']:+d} / {a['mem']:+d} MHz | {a['fan']}"
+            pw = a.get("power") if a.get("power") is not None else "-"
+            txt = (f"{pw} {self.be.power_unit} | {a['core']:+d} / {a['mem']:+d} MHz | {a['fan']}"
                    if a else t("oc_none_applied"))
-            self.status.config(text=f"{t('oc_ready')}{t('oc_status')}: {txt}", fg=C["green"])
+            gn = f" - {self.be.gpu_name}" if getattr(self.be, "gpu_name", "") else ""
+            self.status.config(text=f"{t('oc_ready')}[{self.be.label}{gn}] {t('oc_status')}: {txt}", fg=C["green"])
         g = d["gpus"][0] if d["gpus"] else {}
         st = d.get("stats", {})
         self.live.config(text=(
@@ -2035,8 +2452,16 @@ class App(tk.Tk):
         self.configure(bg=C["bg"])
         dark_titlebar(self)
         # overclock / ventole
-        self.nvml = Nvml()
-        self.nvml.load()
+        nv = Nvml()
+        if nv.load():
+            self.be = nv
+        else:
+            amd = AmdOd8()
+            if amd.load():
+                self.be = amd
+            else:
+                self.be = nv
+                nv.err = f"NVIDIA: {nv.err} | AMD: {amd.err}"
         self.fan_mode, self.fan_manual, self.curve = "auto", 50, FanCurve()
         self.last_fan, self.fan_err, self.oc_dirty, self.crit_done = None, "", False, False
         self.mon = Monitor()
@@ -2148,16 +2573,19 @@ class App(tk.Tk):
         """Imposta la modalita' ventola (auto / manual / curve). Aggiunge eventuali errori a errs."""
         self.fan_err = ""
         self.fan_manual, self.curve, self.last_fan = int(manual), FanCurve(points), None
-        if mode == "auto" or not self.nvml.ready:
+        if mode == "auto" or not self.be.ready:
             self.fan_mode = "auto"
-            errs.append(self.nvml.fan_auto() if self.nvml.ready else "")
+            errs.append(self.be.fan_auto() if self.be.ready else "")
+        elif not self.be.software_fan:  # AMD: la curva e' eseguita dal firmware della scheda
+            errs.append(self.be.apply_fan(mode, manual, points))
+            self.fan_mode = "auto"      # nessun controllo software da fare
         else:
             self.fan_mode = mode
             if mode == "manual":  # applicazione immediata (con i minimi di sicurezza)
                 g = self.mon.snapshot[0].get("gpus") if self.mon.snapshot[0] else None
                 temp = (g[0].get("temp") if g and g[0].get("vendor") == "nvidia" else None) or 0
                 want = safe_fan(temp, manual)
-                err = self.nvml.set_fan(want)
+                err = self.be.set_fan(want)
                 errs.append(err)
                 if err:
                     self.fan_mode = "auto"
@@ -2166,25 +2594,25 @@ class App(tk.Tk):
 
     def fan_step(self, d):
         """Chiamata ogni secondo: aggiorna la velocita' ventola in modalita' manuale / curva."""
-        if self.fan_mode == "auto" or not self.nvml.ready:
+        if self.fan_mode == "auto" or not self.be.ready or not self.be.software_fan:
             return
         g = d["gpus"][0] if d["gpus"] else {}
         temp = g.get("temp") if g.get("vendor") == "nvidia" else None
         if temp is None:  # senza temperatura non si pilota la ventola: torna al driver
             self.fan_err = "no GPU temperature"
             self.fan_mode, self.last_fan = "auto", None
-            self.nvml.fan_auto()
+            self.be.fan_auto()
             return
         want = self.curve.target(temp) if self.fan_mode == "curve" else self.fan_manual
         want = safe_fan(temp, want)
         if self.fan_mode == "curve" and self.last_fan is not None and want < self.last_fan:
             want = max(want, self.last_fan - 3)  # discesa graduale, niente continui saliscendi
         if self.last_fan is None or abs(want - self.last_fan) >= 2 or (want == 100 and self.last_fan != 100):
-            err = self.nvml.set_fan(want)
+            err = self.be.set_fan(want)
             if err:
                 self.fan_err = err
                 self.fan_mode, self.last_fan = "auto", None
-                self.nvml.fan_auto()
+                self.be.fan_auto()
             else:
                 self.last_fan = want
 
@@ -2192,11 +2620,8 @@ class App(tk.Tk):
         """Riporta tutto ai valori di fabbrica. Restituisce la lista degli errori."""
         errs = []
         self.fan_mode, self.last_fan, self.fan_err = "auto", None, ""
-        if self.nvml.ready:
-            rng = self.nvml.power_range()
-            errs += [self.nvml.set_core_offset(0), self.nvml.set_mem_offset(0), self.nvml.fan_auto()]
-            if rng:
-                errs.append(self.nvml.set_power(rng["default"]))
+        if self.be.ready:
+            errs += self.be.reset_all()
         if self.oc_dirty and IS_WIN and self.settings.get("oc", {}).get("cpu_max", 100) < 100:
             errs.append(set_cpu_max_state(100))
             self.settings.setdefault("oc", {})["cpu_max"] = 100
@@ -2218,12 +2643,11 @@ class App(tk.Tk):
                 g0 = d["gpus"][0] if d["gpus"] else {}
                 temp0 = g0.get("temp")
                 # protezione: temperatura critica con overclock attivo -> valori di fabbrica
-                if self.oc_dirty and temp0 and temp0 >= GPU_TEMP_CRIT and not self.crit_done and self.nvml.ready:
+                if self.oc_dirty and temp0 and temp0 >= GPU_TEMP_CRIT and not self.crit_done and self.be.ready:
                     self.crit_done = True
-                    self.nvml.set_fan(100)
-                    self.nvml.set_core_offset(0)
-                    self.nvml.set_mem_offset(0)
-                    self.fan_mode, self.last_fan = "curve", 100
+                    self.be.emergency()
+                    if self.be.software_fan:
+                        self.fan_mode, self.last_fan = "curve", 100
                     warn.append(t("alert_crit"))
                 elif self.crit_done and temp0 and temp0 < 80:
                     self.crit_done = False
@@ -2241,7 +2665,7 @@ class App(tk.Tk):
         self.mon.fps.stop()
         self.mon.stop_rec()
         try:
-            if self.nvml.ready and (self.oc_dirty or self.fan_mode != "auto") and \
+            if self.be.ready and (self.oc_dirty or self.fan_mode != "auto") and \
                     self.pages["oc"].v_rexit.get():
                 self.reset_hw()
         except Exception:  # noqa: BLE001
@@ -2250,6 +2674,9 @@ class App(tk.Tk):
 
 
 if __name__ == "__main__":
+    if "--help" in sys.argv or "-h" in sys.argv:
+        print(__doc__)
+        sys.exit(0)
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
     except Exception:  # noqa: BLE001
