@@ -1,4 +1,4 @@
-PowerControl 3.0
+PowerControl 
 A powerful Windows hardware monitor, performance manager, and control panel. Monitor your system metrics in real-time, manage fan curves, and safely adjust performance limits.
 
 🚀 Features
@@ -44,7 +44,7 @@ PowerControl 3.0 - Monitor hardware + overclock GPU e ventole per Windows
 Hardware monitor + GPU overclock / fan control for Windows.
 
 Novita' 3.0 / What's new
-  - Menu OVERCLOCK (GPU NVIDIA via NVML): power limit, offset clock core e memoria,
+  - Menu OVERCLOCK : power limit, offset clock core e memoria,
     ventole manuali o con CURVA personalizzata, profili salvabili, reset sicuro.
     Protezioni: conferma prima di applicare, minimo ventola in base alla temperatura,
     ripristino automatico all'uscita e in caso di temperatura critica.
