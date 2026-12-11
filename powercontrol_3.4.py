@@ -2303,4 +2303,1393 @@ class Gauge(tk.Canvas):
         self.itemconfig(self.sub, text=sub)
         if value is None:
             self.itemconfig(self.arc, extent=-0.01)
-            self.itemconfig(self.val
+            self.itemconfig(self.val, text="--")
+            return
+        v = clamp(value, 0, self.vmax)
+        self.itemconfig(self.arc, extent=-270 * v / self.vmax - 0.01,
+                        outline=color or lvl(100 * v / self.vmax))
+        self.itemconfig(self.val, text=f"{value:.0f}{self.unit}")
+
+
+class Graph(tk.Canvas):
+    N = 120
+
+    def __init__(self, master, unit="%", vmax=100, height=130, dec=0):
+        super().__init__(master, height=height, bg=C["panel2"], highlightthickness=0)
+        self.unit, self.vmax, self.dec, self.series = unit, vmax, dec, []
+        self.bind("<Configure>", lambda e: self.redraw())
+
+    def set(self, series):
+        self.series = series
+        self.redraw()
+
+    def redraw(self):
+        self.delete("all")
+        w, h = self.winfo_width(), self.winfo_height()
+        if w < 20 or h < 20:
+            return
+        for i in range(1, 4):
+            self.create_line(0, h * i / 4, w, h * i / 4, fill=C["line"], dash=(2, 4))
+        vmax = self.vmax or (max([max(d) for _, d, _ in self.series if d] + [0]) * 1.25) or 1
+        step, x_off = w / (self.N - 1), 8
+        for name, data, col in self.series:
+            if not data:
+                continue
+            n, pts = len(data), []
+            for i, v in enumerate(data):
+                pts += [w - (n - 1 - i) * step, h - 4 - (h - 26) * clamp(v or 0, 0, vmax) / vmax]
+            if n > 1:
+                self.create_polygon([pts[0], h] + pts + [pts[-2], h], fill=col, stipple="gray12", outline="")
+                self.create_line(*pts, fill=col, width=2)
+            self.create_text(x_off, 6, anchor="nw", fill=col, font=F_SMALL,
+                             text=f"{name} {data[-1]:.{self.dec}f}{self.unit}")
+            x_off += 115
+
+
+class Bar(tk.Canvas):
+    def __init__(self, master):
+        super().__init__(master, height=10, bg=C["panel"], highlightthickness=0)
+        self.p = 0
+        self.bind("<Configure>", lambda e: self.set(self.p))
+
+    def set(self, p):
+        self.p = p
+        self.delete("all")
+        w = self.winfo_width()
+        self.create_rectangle(0, 2, w, 8, fill=C["line"], outline="")
+        self.create_rectangle(0, 2, w * clamp(p, 0, 100) / 100, 8, fill=lvl(p, 70, 90), outline="")
+
+
+class CoreBars(tk.Canvas):
+    def __init__(self, master):
+        super().__init__(master, bg=C["panel"], highlightthickness=0)
+        self.vals, self.temps = [], None
+        self.bind("<Configure>", lambda e: self.redraw())
+
+    def set(self, vals, temps=None):
+        self.vals, self.temps = list(vals), temps
+        self.redraw()
+
+    def redraw(self):
+        self.delete("all")
+        n, w, h = len(self.vals), self.winfo_width(), self.winfo_height()
+        if not n or w < 50:
+            return
+        cols = 2 if n > 8 else 1
+        rows = -(-n // cols)
+        cw, rh = w / cols, min(26, h / rows)
+        tmp = self.temps
+        right = 96 if tmp else 52
+        for i, v in enumerate(self.vals):
+            c, r = divmod(i, rows)
+            x0, y = c * cw + 8, r * rh + rh / 2 + 4
+            self.create_text(x0, y, text=str(i), anchor="w", fill=C["dim"], font=F_SMALL)
+            bx0, bx1 = x0 + 26, (c + 1) * cw - right
+            self.create_rectangle(bx0, y - 4, bx1, y + 4, fill=C["line"], outline="")
+            self.create_rectangle(bx0, y - 4, bx0 + (bx1 - bx0) * v / 100, y + 4, fill=lvl(v), outline="")
+            self.create_text(bx1 + 6, y, text=f"{v:.0f}%", anchor="w", fill=C["text"], font=F_SMALL)
+            if tmp:
+                ti = int(clamp(i // max(1, len(self.vals) // len(tmp)), 0, len(tmp) - 1))
+                self.create_text(bx1 + 46, y, text=f"{tmp[ti]:.0f}C", anchor="w",
+                                 fill=lvl(tmp[ti], 70, 85) if tmp[ti] >= 70 else C["dim"], font=F_SMALL)
+
+
+class Chip(tk.Frame):
+    def __init__(self, master, key):
+        super().__init__(master, bg=C["panel"], highlightbackground=C["line"], highlightthickness=1)
+        self.v = tk.Label(self, text="--", bg=C["panel"], fg=C["text"], font=F_BIG)
+        self.v.pack(padx=14, pady=(6, 0))
+        lbl(self, key, fg=C["dim"]).pack()
+        self.s = tk.Label(self, text="", bg=C["panel"], fg=C["dim"], font=F_SMALL)
+        self.s.pack(pady=(0, 6))
+
+    def set(self, text, color=None, sub=""):
+        self.v.config(text=text, fg=color or C["text"])
+        self.s.config(text=sub)
+
+
+# ------------------------------------------------------------------ pagine
+class DashboardPage(tk.Frame):
+    def __init__(self, master):
+        super().__init__(master, bg=C["bg"])
+        row = tk.Frame(self, bg=C["bg"])
+        row.pack(fill="x")
+        self.g = {}
+        for k, key in (("cpu", "cpu_load"), ("gpu", "gpu_load"), ("ram", "ram_usage"), ("vram", "vram")):
+            card = Card(row)
+            card.pack(side="left", expand=True, fill="both", padx=4, pady=4)
+            self.g[k] = Gauge(card, key, size=160)
+            self.g[k].pack(padx=8, pady=6)
+        self.chip = {}
+        for chips_def in ((("ct", "nav_cpu"), ("gt", "nav_gpu"), ("gp", "power"), ("fps", "fps_title")),
+                          (("hs", "hotspot"), ("mj", "memjunc"), ("dt", "disk_temp"), ("fn", "fan_rpm"))):
+            chips = tk.Frame(self, bg=C["bg"])
+            chips.pack(fill="x")
+            for k, key in chips_def:
+                c = Chip(chips, key)
+                c.pack(side="left", expand=True, fill="both", padx=4, pady=3)
+                self.chip[k] = c
+        gr = tk.Frame(self, bg=C["bg"])
+        gr.pack(fill="both", expand=True)
+        c1, c2 = Card(gr, "loads"), Card(gr, "temps")
+        c1.pack(side="left", fill="both", expand=True, padx=4, pady=4)
+        c2.pack(side="left", fill="both", expand=True, padx=4, pady=4)
+        self.gl, self.gt = Graph(c1, height=130), Graph(c2, unit=" C", height=130)
+        self.gl.pack(fill="both", expand=True, padx=8, pady=8)
+        self.gt.pack(fill="both", expand=True, padx=8, pady=8)
+
+    def refresh(self, d, h):
+        cpu, ram, st = d["cpu"], d["ram"], d.get("stats", {})
+        g = d["gpus"][0] if d["gpus"] else {}
+        self.g["cpu"].set(cpu["pct"], fv(cpu["freq"], "{:.0f}", " MHz"))
+        self.g["gpu"].set(g.get("util"), g.get("name", t("no_gpu"))[:26])
+        self.g["ram"].set(ram["pct"], f"{ram['used'] / 2 ** 30:.1f} / {ram['total'] / 2 ** 30:.1f} GB")
+        vu, vt = g.get("vram_used"), g.get("vram_total")
+        self.g["vram"].set(100 * vu / vt if vu is not None and vt else None,
+                           f"{vu / 1024:.1f} / {vt / 1024:.1f} GB" if vu is not None and vt else "")
+        self.chip["ct"].set(fv(cpu["temp"], "{:.0f}", " C"), lvl(cpu["temp"], 70, 85),
+                            frange(st.get("cpu_temp")) if cpu["temp"] else "")
+        self.chip["gt"].set(fv(g.get("temp"), "{:.0f}", " C"), lvl(g.get("temp"), 70, 85),
+                            frange(st.get("g0_temp")) if g.get("temp") else "")
+        self.chip["gp"].set(fv(g.get("power"), "{:.0f}", " W"), None,
+                            frange(st.get("g0_power")) if g.get("power") else "")
+        self.chip["fps"].set(fv(d["fps"].get("fps")), C["green"] if d["fps"].get("fps") else None)
+        self.chip["hs"].set(fv(g.get("hotspot"), "{:.0f}", " C"), lvl(g.get("hotspot"), 80, 95))
+        self.chip["mj"].set(fv(g.get("memjunc"), "{:.0f}", " C"), lvl(g.get("memjunc"), 80, 100))
+        sn = d.get("sens", {})
+        self.chip["dt"].set(fv(sn.get("disk_temp"), "{:.0f}", " C"), lvl(sn.get("disk_temp"), 50, 65))
+        rpm = [v for _, v in sn.get("fans", []) if v]
+        if rpm:
+            self.chip["fn"].set(f"{max(rpm):.0f} RPM")
+        elif g.get("fan") is not None:
+            self.chip["fn"].set(f"{g['fan']:.0f} %")
+        elif g.get("fan_rpm") is not None:
+            self.chip["fn"].set(f"{g['fan_rpm']:.0f} RPM")
+        else:
+            self.chip["fn"].set(t("none"))
+        self.gl.set([("CPU", h.get("cpu", []), C["cyan"]), ("GPU", h.get("g0_util", []), C["violet"]),
+                     ("RAM", h.get("ram", []), C["pink"])])
+        self.gt.set([("CPU", h.get("cpu_temp", []), C["amber"]), ("GPU", h.get("g0_temp", []), C["red"]),
+                     ("HS", h.get("g0_hot", []), C["pink"])])
+
+
+class CpuPage(tk.Frame):
+    def __init__(self, master):
+        super().__init__(master, bg=C["bg"])
+        left = tk.Frame(self, bg=C["bg"])
+        left.pack(side="left", fill="both", expand=True)
+        info = Card(left, "details")
+        info.pack(fill="x", padx=4, pady=4)
+        self.name = tk.Label(info, text="", bg=C["panel"], fg=C["text"], font=F_TITLE,
+                             wraplength=480, justify="left")
+        self.name.pack(anchor="w", padx=10, pady=(0, 4))
+        self.v = {k: kv(info, k) for k in ("cores", "freq", "load", "stat_load", "temp", "stat_temp",
+                                           "power", "stat_power", "uptime", "processes")}
+        tk.Frame(info, bg=C["panel"], height=6).pack()
+        gc = Card(left, "cpu_load")
+        gc.pack(fill="both", expand=True, padx=4, pady=4)
+        self.gl, self.gt = Graph(gc, height=90), Graph(gc, unit=" C", height=90)
+        self.gl.pack(fill="both", expand=True, padx=8, pady=(6, 3))
+        self.gt.pack(fill="both", expand=True, padx=8, pady=(3, 8))
+        tp = Card(left, "top_cpu")
+        tp.pack(fill="x", padx=4, pady=4)
+        self.top = tk.Label(tp, text="", bg=C["panel"], fg=C["text"], font=F_MONO, justify="left", anchor="w")
+        self.top.pack(fill="x", padx=10, pady=(0, 8))
+        right = Card(self, "per_core")
+        right.pack(side="left", fill="both", expand=True, padx=4, pady=4)
+        self.cores = CoreBars(right)
+        self.cores.pack(fill="both", expand=True, padx=4, pady=4)
+
+    def refresh(self, d, h):
+        c, st = d["cpu"], d.get("stats", {})
+        self.name.config(text=c["name"])
+        self.v["cores"].config(text=f"{c['phys'] or '?'} / {c['log']}")
+        self.v["freq"].config(text=fv(c["freq"], "{:.0f}", " MHz") +
+                              (f"  (max {c['fmax']:.0f})" if c["fmax"] else ""))
+        self.v["load"].config(text=f"{c['pct']:.0f} %", fg=lvl(c["pct"]))
+        self.v["stat_load"].config(text=frange(st.get("cpu_load"), " %"))
+        self.v["temp"].config(text=fv(c["temp"], "{:.0f}", " C"), fg=lvl(c["temp"], 70, 85))
+        self.v["stat_temp"].config(text=frange(st.get("cpu_temp"), " C"))
+        self.v["power"].config(text=fv(c["power"], "{:.0f}", " W"))
+        self.v["stat_power"].config(text=frange(st.get("cpu_power"), " W"))
+        self.v["uptime"].config(text=fdur(c["uptime"]))
+        self.v["processes"].config(text=str(c["procs"]))
+        self.gl.set([("CPU", h.get("cpu", []), C["cyan"])])
+        self.gt.set([("CPU", h.get("cpu_temp", []), C["amber"])])
+        self.cores.set(c["cores"], c.get("core_temps"))
+        self.top.config(text="\n".join(f"{n[:26]:<26} {v:5.1f} %" for n, v in d["procs"]["cpu"]))
+
+
+class GpuPanel(Card):
+    def __init__(self, master, idx):
+        super().__init__(master)
+        self.idx = idx
+        top = tk.Frame(self, bg=C["panel"])
+        top.pack(fill="x")
+        gg = tk.Frame(top, bg=C["panel"])
+        gg.pack(side="left", padx=6, pady=6)
+        self.g = {}
+        for k, key in (("util", "gpu_load"), ("vram", "vram"), ("temp", "temp")):
+            self.g[k] = Gauge(gg, key, size=130, unit="%" if k != "temp" else "C")
+            self.g[k].pack(side="left", padx=2)
+        info = tk.Frame(top, bg=C["panel"])
+        info.pack(side="left", fill="both", expand=True, pady=6)
+        self.name = tk.Label(info, text="", bg=C["panel"], fg=C["cyan"], font=F_TITLE,
+                             wraplength=380, justify="left")
+        self.name.pack(anchor="w", padx=10, pady=(0, 2))
+        self.v = {k: kv(info, k) for k in ("driver", "clock_core", "clock_mem", "power", "fan", "hotspot",
+                                           "memjunc", "stat_temp", "vram_used", "engines")}
+        self.graph = Graph(self, height=80)
+        self.graph.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+
+    def refresh(self, g, h, st):
+        i = self.idx
+        self.name.config(text=g["name"])
+        self.g["util"].set(g.get("util"), "")
+        vu, vt = g.get("vram_used"), g.get("vram_total")
+        self.g["vram"].set(100 * vu / vt if vu is not None and vt else None,
+                           f"{vu / 1024:.1f}/{vt / 1024:.1f} GB" if vu is not None and vt else "")
+        self.g["temp"].set(g.get("temp"), "", color=lvl(g.get("temp"), 70, 85))
+        self.v["driver"].config(text=g.get("driver") or t("none"))
+        self.v["clock_core"].config(text=fv(g.get("core"), "{:.0f}", " MHz"))
+        self.v["clock_mem"].config(text=fv(g.get("mem"), "{:.0f}", " MHz"))
+        pw = fv(g.get("power"), "{:.0f}", " W") + (f" / {g['limit']:.0f} W" if g.get("limit") else "")
+        self.v["power"].config(text=pw)
+        fan = (f"{g['fan']:.0f} %" if g.get("fan") is not None else t("none"))
+        if g.get("fan_rpm") is not None:
+            fan = (fan if g.get("fan") is not None else "") + (" / " if g.get("fan") is not None else "") + \
+                  f"{g['fan_rpm']:.0f} RPM"
+        self.v["fan"].config(text=fan)
+        self.v["hotspot"].config(text=fv(g.get("hotspot"), "{:.0f}", " C"), fg=lvl(g.get("hotspot"), 80, 95))
+        self.v["memjunc"].config(text=fv(g.get("memjunc"), "{:.0f}", " C"), fg=lvl(g.get("memjunc"), 80, 100))
+        self.v["stat_temp"].config(text=frange(st.get(f"g{i}_temp"), " C"))
+        self.v["vram_used"].config(text=f"{vu:.0f} MB" if vu is not None else t("none"))
+        self.v["engines"].config(text=fmt_engines(g.get("eng")))
+        self.graph.set([("GPU", h.get(f"g{i}_util", []), C["violet"]),
+                        ("VRAM", h.get(f"g{i}_vram", []), C["pink"]),
+                        ("C", h.get(f"g{i}_temp", []), C["red"])])
+
+
+class GpuPage(tk.Frame):
+    def __init__(self, master):
+        super().__init__(master, bg=C["bg"])
+        self.panels = [GpuPanel(self, 0), GpuPanel(self, 1)]
+        self.empty = lbl(self, "no_gpu", bg=C["bg"], fg=C["dim"], font=F_TITLE)
+        self.hint = lbl(self, "gpu_hint", bg=C["bg"], fg=C["amber"], wraplength=980, justify="left")
+        self.sig = None
+
+    def refresh(self, d, h):
+        gpus = d["gpus"]
+        hint = bool(gpus) and any(g.get("temp") is None or d["cpu"]["temp"] is None for g in gpus)
+        sig = (len(gpus), hint)
+        if sig != self.sig:   # ri-impagina solo se cambia qualcosa (evita lo sfarfallio)
+            self.sig = sig
+            for p in self.panels:
+                p.pack_forget()
+            self.empty.pack_forget()
+            self.hint.pack_forget()
+            if not gpus:
+                self.empty.pack(pady=40)
+            for p in self.panels[:len(gpus)]:
+                p.pack(fill="both", expand=True, padx=4, pady=4)
+            if hint:
+                self.hint.pack(anchor="w", padx=8, pady=4)
+        for p, g in zip(self.panels, gpus):
+            p.refresh(g, h, d.get("stats", {}))
+
+
+class RamPage(tk.Frame):
+    def __init__(self, master):
+        super().__init__(master, bg=C["bg"])
+        left = tk.Frame(self, bg=C["bg"])
+        left.pack(side="left", fill="both", expand=True)
+        gc = Card(left)
+        gc.pack(fill="x", padx=4, pady=4)
+        gg = tk.Frame(gc, bg=C["panel"])
+        gg.pack(side="left", padx=8, pady=8)
+        self.g1, self.g2 = Gauge(gg, "ram_usage", size=170), Gauge(gg, "swap", size=170)
+        self.g1.pack(side="left", padx=4)
+        self.g2.pack(side="left", padx=4)
+        det = tk.Frame(gc, bg=C["panel"])
+        det.pack(side="left", fill="both", expand=True, pady=8)
+        self.v = {k: kv(det, k) for k in ("ram_used", "ram_free", "ram_total", "swap", "stat_load")}
+        gh = Card(left, "ram_usage")
+        gh.pack(fill="both", expand=True, padx=4, pady=4)
+        self.graph = Graph(gh, height=160)
+        self.graph.pack(fill="both", expand=True, padx=8, pady=8)
+        right = Card(self, "top_mem")
+        right.pack(side="left", fill="y", padx=4, pady=4)
+        self.top = tk.Label(right, text="", bg=C["panel"], fg=C["text"], font=F_MONO, justify="left", anchor="nw")
+        self.top.pack(fill="both", expand=True, padx=10, pady=(0, 8))
+
+    def refresh(self, d, h):
+        r = d["ram"]
+        self.g1.set(r["pct"], f"{r['used'] / 2 ** 30:.1f} / {r['total'] / 2 ** 30:.1f} GB")
+        self.g2.set(r["swap_pct"] if r["swap_total"] else None, fbytes(r["swap_used"]))
+        self.v["ram_used"].config(text=fbytes(r["used"]))
+        self.v["ram_free"].config(text=fbytes(r["avail"]))
+        self.v["ram_total"].config(text=fbytes(r["total"]))
+        self.v["swap"].config(text=f"{fbytes(r['swap_used'])} / {fbytes(r['swap_total'])}")
+        self.v["stat_load"].config(text=frange(d.get("stats", {}).get("ram"), " %"))
+        self.graph.set([("RAM", h.get("ram", []), C["pink"])])
+        self.top.config(text="\n".join(f"{n[:24]:<24} {fbytes(v):>10}" for n, v in d["procs"]["mem"]))
+
+
+class IoPage(tk.Frame):
+    def __init__(self, master):
+        super().__init__(master, bg=C["bg"])
+        self.dc = Card(self, "disks")
+        self.dc.pack(fill="x", padx=4, pady=4)
+        self.rows, self.sig = [], None
+        self.batt = tk.Label(self, text="", bg=C["bg"], fg=C["dim"], font=F_SMALL)
+        c1, c2 = Card(self, "disk_rw"), Card(self, "net")
+        self.c1 = c1
+        c1.pack(fill="both", expand=True, padx=4, pady=4)
+        c2.pack(fill="both", expand=True, padx=4, pady=4)
+        self.g1 = Graph(c1, unit=" MB/s", vmax=None, dec=1, height=110)
+        self.g2 = Graph(c2, unit=" MB/s", vmax=None, dec=2, height=110)
+        self.g1.pack(fill="both", expand=True, padx=8, pady=8)
+        self.g2.pack(fill="both", expand=True, padx=8, pady=8)
+        self.tot = tk.Label(c2, text="", bg=C["panel"], fg=C["dim"], font=F_SMALL)
+        self.tot.pack(anchor="w", padx=10, pady=(0, 6))
+
+    def _rebuild(self, disks):
+        for a, b in self.rows:
+            a.destroy()
+            b.destroy()
+        self.rows = []
+        for _ in disks:
+            a = tk.Label(self.dc, text="", bg=C["panel"], fg=C["text"], font=F_MONO, anchor="w")
+            a.pack(fill="x", padx=10, pady=(4, 0))
+            b = Bar(self.dc)
+            b.pack(fill="x", padx=10, pady=(0, 4))
+            self.rows.append((a, b))
+
+    def refresh(self, d, h):
+        sig = tuple(x["mp"] for x in d["disks"])
+        if sig != self.sig:
+            self.sig = sig
+            self._rebuild(d["disks"])
+        dtemp = d.get("sens", {}).get("disk_temp")
+        for (a, b), x in zip(self.rows, d["disks"]):
+            a.config(text=f"{x['mp']:<5} {fbytes(x['used'])} / {fbytes(x['total'])}  ({x['pct']:.0f}%)")
+            b.set(x["pct"])
+        bt = d["batt"]
+        if bt:
+            if not self.batt.winfo_ismapped():
+                self.batt.pack(anchor="w", padx=8, before=self.c1)
+            self.batt.config(text=f"{t('battery')}: {bt['pct']:.0f}% - " + (t("charging") if bt["plugged"] else t("on_batt")))
+        else:
+            self.batt.pack_forget()
+        self.g1.set([(t("read"), h.get("disk_r", []), C["cyan"]), (t("write"), h.get("disk_w", []), C["pink"])])
+        self.g2.set([(t("down"), h.get("net_dn", []), C["green"]), (t("up"), h.get("net_up", []), C["amber"])])
+        io = d["io"]
+        self.tot.config(text=f"{t('down')}: {fbytes(io['recv'])}   {t('up')}: {fbytes(io['sent'])}" +
+                        (f"      {t('disk_temp')}: {dtemp:.0f} C" if dtemp else ""))
+
+
+class FpsPage(tk.Frame):
+    def __init__(self, master, mon):
+        super().__init__(master, bg=C["bg"])
+        self.mon = mon
+        top = tk.Frame(self, bg=C["bg"])
+        top.pack(fill="x")
+        c1 = Card(top)
+        c1.pack(side="left", fill="y", padx=4, pady=4)
+        self.g = Gauge(c1, "fps_title", size=230, unit="", vmax=240)
+        self.g.pack(padx=10, pady=10)
+        c2 = Card(top, "details")
+        c2.pack(side="left", fill="both", expand=True, padx=4, pady=4)
+        self.v = {k: kv(c2, k) for k in ("game", "fg", "fps_avg", "fps_low", "frametime")}
+        self.btn = Btn(c2, text="", command=self.toggle)
+        self.btn.pack(anchor="w", padx=10, pady=8)
+        self.status = tk.Label(c2, text="", bg=C["panel"], fg=C["amber"], font=F_SMALL,
+                               wraplength=560, justify="left")
+        self.status.pack(anchor="w", padx=10, pady=(0, 8))
+        c3, c4 = Card(self, "fps_graph"), Card(self, "ft_graph")
+        c3.pack(fill="both", expand=True, padx=4, pady=4)
+        c4.pack(fill="both", expand=True, padx=4, pady=4)
+        self.g1 = Graph(c3, unit="", vmax=None, height=110)
+        self.g2 = Graph(c4, unit=" ms", vmax=None, dec=1, height=110)
+        self.g1.pack(fill="both", expand=True, padx=8, pady=8)
+        self.g2.pack(fill="both", expand=True, padx=8, pady=8)
+
+    def toggle(self):
+        if self.mon.fps.active:
+            self.mon.fps.stop()
+        else:
+            self.mon.fps.start()
+
+    def refresh(self, d, h):
+        f = d["fps"]
+        self.g.set(f["fps"], f["proc"] or "", color=C["green"])
+        self.v["game"].config(text=f["proc"] or t("none"))
+        self.v["fg"].config(text=d.get("fg") or t("none"))
+        self.v["fps_avg"].config(text=fv(f["avg"]))
+        self.v["fps_low"].config(text=fv(f["low"]))
+        self.v["frametime"].config(text=fv(f["ft"], "{:.1f}", " ms"))
+        self.btn.config(text=t("fps_stop") if f["active"] else t("fps_start"))
+        self.btn.set_active(f["active"])
+        if f["error"] and f["error"] != "missing":
+            msg = t("fps_error") + f["error"]
+        elif not self.mon.fps.available():
+            msg = t("fps_missing")
+        elif f["active"] and not f["proc"]:
+            msg = t("fps_wait")
+        else:
+            msg = ""
+        self.status.config(text=msg)
+        self.g1.set([("FPS", h.get("fps", []), C["green"])])
+        self.g2.set([("ms", h.get("ft", []), C["amber"])])
+
+
+class SensorsPage(tk.Frame):
+    """Tutti i sensori di LibreHardwareMonitor con valore attuale, minimo, massimo e media."""
+
+    def __init__(self, master, mon):
+        super().__init__(master, bg=C["bg"])
+        self.mon, self.sig = mon, None
+        bar = tk.Frame(self, bg=C["bg"])
+        bar.pack(fill="x")
+        Btn(bar, "sens_reset", command=mon.stats.reset, accent=C["amber"]).pack(side="right", padx=4, pady=4)
+        self.src = tk.Label(bar, text="", bg=C["bg"], fg=C["dim"], font=F_SMALL)
+        self.src.pack(side="left", padx=8)
+        card = Card(self, "sensors")
+        card.pack(fill="both", expand=True, padx=4, pady=4)
+        wrap = tk.Frame(card, bg=C["panel"])
+        wrap.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+        self.txt = tk.Text(wrap, bg=C["panel2"], fg=C["text"], font=F_MONO, bd=0, highlightthickness=0,
+                           wrap="none", state="disabled", cursor="arrow")
+        sb = tk.Scrollbar(wrap, command=self.txt.yview)
+        self.txt.config(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        self.txt.pack(side="left", fill="both", expand=True)
+        for tag, col in (("hdr", C["cyan"]), ("cool", C["text"]), ("warm", C["amber"]),
+                         ("hot", C["red"]), ("dim", C["dim"])):
+            self.txt.tag_config(tag, foreground=col)
+
+    def refresh(self, d, h):
+        sn, st = d.get("sens", {}), d.get("stats", {})
+        src = sn.get("source")
+        self.src.config(text=t("src_lhm") if src == "lhm" else t("src_acpi") if src == "acpi" else t("src_none"))
+        rows = []
+        head = (f"{t('sens_name'):<34}{t('sens_type'):<13}{t('sens_val'):>12}{t('sens_min'):>12}"
+                f"{t('sens_max'):>12}{t('sens_avg'):>12}")
+        rows.append((head, "dim"))
+        allv = sn.get("all") or []
+        if not allv:
+            rows.append(("", "dim"))
+            rows.append((t("sens_none"), "warm"))
+        last = None
+        for group, name, typ, val, ident in allv:
+            if group != last:
+                rows.append(("", "dim"))
+                rows.append((f"[ {group} ]", "hdr"))
+                last = group
+            s = st.get("s:" + ident)
+            tag = "cool"
+            if typ == "temperature":
+                tag = "hot" if val >= 85 else "warm" if val >= 70 else "cool"
+            rows.append((f"  {name[:32]:<32}{typ:<13}{fmt_sensor(typ, val):>12}"
+                         f"{fmt_sensor(typ, s[0]) if s else '':>12}{fmt_sensor(typ, s[1]) if s else '':>12}"
+                         f"{fmt_sensor(typ, s[2]) if s else '':>12}", tag))
+        sig = hash(tuple(rows))
+        if sig == self.sig:
+            return
+        self.sig = sig
+        y = self.txt.yview()[0]
+        self.txt.config(state="normal")
+        self.txt.delete("1.0", "end")
+        for text, tag in rows:
+            self.txt.insert("end", text + "\n", tag)
+        self.txt.config(state="disabled")
+        self.txt.yview_moveto(y)
+
+
+class OcPage(tk.Frame):
+    """Overclock GPU NVIDIA (NVML), controllo ventole con curva, limite CPU, profili."""
+
+    def __init__(self, master, app):
+        super().__init__(master, bg=C["bg"])
+        self.app, self.be = app, app.be
+        o = app.settings.setdefault("oc", {})
+        self.rng = self.be.power_range() if self.be.ready else None
+        self.applied = {}
+
+        self.status = tk.Label(self, text="", bg=C["bg"], fg=C["amber"], font=F_SMALL,
+                               wraplength=1040, justify="left")
+        self.status.pack(anchor="w", padx=6, pady=(0, 2))
+        lbl(self, "oc_warn", bg=C["bg"], fg=C["red"], wraplength=1040, justify="left").pack(
+            anchor="w", padx=6, pady=(0, 4))
+
+        row = tk.Frame(self, bg=C["bg"])
+        row.pack(fill="x")
+        left, right = Card(row, "oc_gpu"), Card(row, "oc_fan")
+        left.pack(side="left", fill="both", expand=True, padx=4, pady=4)
+        right.pack(side="left", fill="both", expand=True, padx=4, pady=4)
+
+        # ---- GPU: potenza e offset
+        pmin, pmax = (self.rng["min"], self.rng["max"]) if self.rng else (50, 450)
+        pdef = o.get("power") if o.get("power") is not None else (self.rng["cur"] if self.rng else 100)
+        clo, chi = self.be.core_limits
+        mlo, mhi = self.be.mem_limits
+        self.v_power = tk.IntVar(value=int(clamp(pdef, pmin, pmax)))
+        self.v_core = tk.IntVar(value=int(clamp(o.get("core", 0), clo, chi)))
+        self.v_mem = tk.IntVar(value=int(clamp(o.get("mem", 0), mlo, mhi)))
+        pkey = "oc_power_pct" if self.be.power_unit == "%" else "oc_power_w"
+        self.sliders = [self._slider(left, pkey, self.v_power, pmin, pmax, 1),
+                        self._slider(left, "oc_core", self.v_core, clo, chi, 5),
+                        self._slider(left, "oc_mem", self.v_mem, mlo, mhi, 5 if self.be.vendor == "amd" else 10)]
+        if not self.be.ready:
+            for s in self.sliders:
+                s.config(state="disabled")
+        elif not self.rng:
+            self.sliders[0].config(state="disabled")
+
+        btns = tk.Frame(left, bg=C["panel"])
+        btns.pack(fill="x", padx=10, pady=(10, 4))
+        Btn(btns, "oc_apply", command=self.apply_gpu, accent=C["amber"]).pack(side="left", padx=(0, 6))
+        Btn(btns, "oc_reset", command=self.reset_all, accent=C["red"]).pack(side="left")
+        self.v_rexit = tk.BooleanVar(value=bool(o.get("reset_exit", True)))
+        cb = tk.Checkbutton(left, text=t("oc_reset_exit"), variable=self.v_rexit, bg=C["panel"], fg=C["text"],
+                            selectcolor=C["panel2"], activebackground=C["panel"], activeforeground=C["text"],
+                            font=F_SMALL, highlightthickness=0, bd=0, anchor="w")
+        cb.pack(anchor="w", padx=10)
+        REG.append((cb, "oc_reset_exit"))
+        for key, fn in (("oc_profile_load", self.load_profile), ("oc_profile_save", self.save_profile)):
+            pr = tk.Frame(left, bg=C["panel"])
+            pr.pack(fill="x", padx=10, pady=(6, 0))
+            lbl(pr, key, fg=C["dim"]).pack(side="left", padx=(0, 8))
+            for n in (1, 2, 3):
+                Btn(pr, text=str(n), command=lambda n=n, fn=fn: fn(n)).pack(side="left", padx=2)
+        tk.Frame(left, bg=C["panel"], height=8).pack()
+
+        # ---- Ventole
+        self.v_mode = tk.StringVar(value=o.get("fan_mode", "auto"))
+        modes = tk.Frame(right, bg=C["panel"])
+        modes.pack(fill="x", padx=10, pady=(2, 0))
+        for val, key in (("auto", "oc_fan_auto"), ("manual", "oc_fan_manual"), ("curve", "oc_fan_curve")):
+            rb = tk.Radiobutton(modes, text=t(key), variable=self.v_mode, value=val, bg=C["panel"], fg=C["text"],
+                                selectcolor=C["panel2"], activebackground=C["panel"],
+                                activeforeground=C["text"], font=F_SMALL, highlightthickness=0, bd=0)
+            rb.pack(side="left", padx=(0, 10))
+            REG.append((rb, key))
+        self.v_fan = tk.IntVar(value=int(o.get("fan_manual", 50)))
+        self.s_fan = self._slider(right, "oc_fan_pct", self.v_fan, 30, 100, 1)
+        lbl(right, "oc_curve", fg=C["dim"]).pack(anchor="w", padx=10, pady=(8, 2))
+        self.curve_vars = []
+        for tp, pc in (o.get("curve") or DEFAULT_CURVE):
+            r = tk.Frame(right, bg=C["panel"])
+            r.pack(anchor="w", padx=10, pady=1)
+            vt, vp = tk.IntVar(value=int(tp)), tk.IntVar(value=int(pc))
+            for var, lo, hi, w in ((vt, 20, 100, 5), (vp, 30, 100, 5)):
+                tk.Spinbox(r, from_=lo, to=hi, textvariable=var, width=w, bg=C["panel2"], fg=C["text"],
+                           buttonbackground=C["line"], insertbackground=C["text"], font=F_MONO, bd=0,
+                           highlightthickness=1, highlightbackground=C["line"]).pack(side="left", padx=(0, 6))
+                if var is vt:
+                    tk.Label(r, text="C  ->", bg=C["panel"], fg=C["dim"], font=F_SMALL).pack(side="left", padx=(0, 6))
+            tk.Label(r, text="%", bg=C["panel"], fg=C["dim"], font=F_SMALL).pack(side="left")
+            self.curve_vars.append((vt, vp))
+        if not self.be.ready:
+            self.s_fan.config(state="disabled")
+        if not self.be.software_fan:
+            lbl(right, "oc_fan_note_hw", fg=C["dim"], wraplength=470, justify="left").pack(
+                anchor="w", padx=10, pady=(6, 0))
+        self.live = tk.Label(right, text="", bg=C["panel"], fg=C["green"], font=F_MONO, justify="left")
+        self.live.pack(anchor="w", padx=10, pady=(8, 8))
+
+        # ---- CPU e ventole di sistema
+        row2 = tk.Frame(self, bg=C["bg"])
+        row2.pack(fill="x")
+        cc, fc = Card(row2, "oc_cpu"), Card(row2, "oc_sysfans")
+        cc.pack(side="left", fill="both", expand=True, padx=4, pady=4)
+        fc.pack(side="left", fill="both", expand=True, padx=4, pady=4)
+        self.v_cpu = tk.IntVar(value=int(o.get("cpu_max", 100)))
+        self._slider(cc, "oc_cpu_max", self.v_cpu, 50, 100, 1)
+        Btn(cc, "oc_cpu_apply", command=self.apply_cpu).pack(anchor="w", padx=10, pady=6)
+        lbl(cc, "oc_cpu_note", fg=C["dim"], wraplength=470, justify="left").pack(anchor="w", padx=10, pady=(0, 8))
+        self.fans = tk.Label(fc, text="", bg=C["panel"], fg=C["text"], font=F_MONO, justify="left", anchor="w")
+        self.fans.pack(anchor="w", padx=10, pady=(0, 4))
+        lbl(fc, "oc_sysfans_note", fg=C["dim"], wraplength=470, justify="left").pack(anchor="w", padx=10, pady=(0, 8))
+
+    # ---- helpers UI
+    def _slider(self, parent, key, var, lo, hi, step):
+        lbl(parent, key, fg=C["dim"]).pack(anchor="w", padx=10, pady=(6, 0))
+        s = tk.Scale(parent, from_=lo, to=hi, orient="horizontal", variable=var, resolution=step,
+                     bg=C["panel"], fg=C["text"], troughcolor=C["line"], highlightthickness=0, bd=0,
+                     activebackground=C["cyan"], font=F_SMALL, length=380)
+        s.pack(fill="x", padx=10)
+        return s
+
+    def gather(self):
+        return {"power": self.v_power.get() if self.rng else None, "core": self.v_core.get(),
+                "mem": self.v_mem.get(), "fan_mode": self.v_mode.get(), "fan_manual": self.v_fan.get(),
+                "curve": self._curve(), "cpu_max": self.v_cpu.get(), "reset_exit": self.v_rexit.get()}
+
+    def _curve(self):
+        pts = []
+        for vt, vp in self.curve_vars:
+            try:
+                pts.append((int(clamp(vt.get(), 20, 100)), int(clamp(vp.get(), 30, 100))))
+            except tk.TclError:
+                continue
+        return FanCurve(pts or DEFAULT_CURVE).points
+
+    def _set_vars(self, p):
+        if p.get("power") is not None and self.rng:
+            self.v_power.set(int(clamp(p["power"], self.rng["min"], self.rng["max"])))
+        self.v_core.set(int(p.get("core", 0)))
+        self.v_mem.set(int(p.get("mem", 0)))
+        self.v_mode.set(p.get("fan_mode", "auto"))
+        self.v_fan.set(int(p.get("fan_manual", 50)))
+        for (vt, vp), (tp, pc) in zip(self.curve_vars, p.get("curve") or DEFAULT_CURVE):
+            vt.set(int(tp))
+            vp.set(int(pc))
+        self.v_cpu.set(int(p.get("cpu_max", 100)))
+
+    # ---- profili
+    def save_profile(self, n):
+        o = self.app.settings.setdefault("oc", {})
+        o.setdefault("profiles", {})[str(n)] = self.gather()
+        save_settings(self.app.settings)
+        messagebox.showinfo(APP_NAME, f"{t('oc_profile_saved')} ({n})")
+
+    def load_profile(self, n):
+        p = self.app.settings.get("oc", {}).get("profiles", {}).get(str(n))
+        if not p:
+            messagebox.showinfo(APP_NAME, t("oc_profile_empty"))
+            return
+        self._set_vars(p)
+        messagebox.showinfo(APP_NAME, f"{t('oc_profile_loaded')} ({n})")
+
+    # ---- applicazione
+    def _precheck(self):
+        if not self.be.ready:
+            messagebox.showerror(APP_NAME, t("oc_no_nvml") + self.be.err)
+            return False
+        if IS_WIN and self.be.needs_admin and not is_admin():
+            messagebox.showwarning(APP_NAME, t("oc_need_admin"))
+            return False
+        if not getattr(self.be, "od_enabled", True):
+            messagebox.showwarning(APP_NAME, t("oc_amd_tuning"))
+            return False
+        return True
+
+    def apply_gpu(self):
+        if not self._precheck():
+            return
+        p = self.gather()
+        fan = {"auto": t("oc_fan_auto"), "manual": f"{t('oc_fan_manual')} {p['fan_manual']}%",
+               "curve": t("oc_fan_curve") + " " + " ".join(f"{a}C:{b}%" for a, b in p["curve"])}[p["fan_mode"]]
+        lines = ([f"{t('oc_conf_power')}: {p['power']} {self.be.power_unit}"] if p["power"] is not None else []) + [
+            f"{t('oc_conf_core')}: {p['core']:+d} MHz", f"{t('oc_conf_mem')}: {p['mem']:+d} MHz",
+            f"{t('oc_conf_fan')}: {fan}"]
+        if not messagebox.askokcancel(APP_NAME, t("oc_warn") + "\n\n" + "\n".join(lines) + "\n\n" + t("oc_confirm")):
+            return
+        errs = []
+        if p["power"] is not None:
+            errs.append(self.be.set_power(p["power"]))
+        errs.append(self.be.set_core_offset(p["core"]))
+        errs.append(self.be.set_mem_offset(p["mem"]))
+        self.app.set_fan_mode(p["fan_mode"], p["fan_manual"], p["curve"], errs)
+        errs = [e for e in errs if e]
+        o = self.app.settings.setdefault("oc", {})
+        o.update({k: v for k, v in p.items() if k != "cpu_max"})
+        save_settings(self.app.settings)
+        self.app.oc_dirty = True
+        self.applied = {"power": p["power"], "core": p["core"], "mem": p["mem"], "fan": fan}
+        if errs:
+            messagebox.showwarning(APP_NAME, t("oc_error") + "\n".join(errs))
+        else:
+            messagebox.showinfo(APP_NAME, t("oc_applied"))
+
+    def apply_cpu(self):
+        if IS_WIN and not is_admin():
+            messagebox.showwarning(APP_NAME, t("oc_need_admin"))
+            return
+        err = set_cpu_max_state(self.v_cpu.get())
+        self.app.settings.setdefault("oc", {})["cpu_max"] = self.v_cpu.get()
+        save_settings(self.app.settings)
+        self.app.oc_dirty = self.app.oc_dirty or self.v_cpu.get() < 100
+        if err:
+            messagebox.showwarning(APP_NAME, t("oc_error") + err)
+        else:
+            messagebox.showinfo(APP_NAME, t("oc_applied"))
+
+    def reset_all(self, silent=False):
+        errs = self.app.reset_hw()
+        self.v_core.set(0)
+        self.v_mem.set(0)
+        self.v_mode.set("auto")
+        self.v_cpu.set(100)
+        if self.rng:
+            self.v_power.set(self.rng["default"])
+        self.applied = {}
+        if not silent:
+            if errs:
+                messagebox.showwarning(APP_NAME, t("oc_error") + "\n".join(errs))
+            else:
+                messagebox.showinfo(APP_NAME, t("oc_reset_done"))
+
+    # ---- aggiornamento live
+    def refresh(self, d, h):
+        if not self.be.ready:
+            self.status.config(text=t("oc_no_nvml") + self.be.err, fg=C["amber"])
+        elif IS_WIN and self.be.needs_admin and not is_admin():
+            self.status.config(text=t("oc_need_admin"), fg=C["amber"])
+        elif not getattr(self.be, "od_enabled", True):
+            self.status.config(text=t("oc_amd_tuning"), fg=C["amber"])
+        elif self.app.fan_err:
+            self.status.config(text=t("oc_fan_err") + self.app.fan_err, fg=C["red"])
+        else:
+            a = self.applied
+            pw = a.get("power") if a.get("power") is not None else "-"
+            txt = (f"{pw} {self.be.power_unit} | {a['core']:+d} / {a['mem']:+d} MHz | {a['fan']}"
+                   if a else t("oc_none_applied"))
+            gn = f" - {self.be.gpu_name}" if getattr(self.be, "gpu_name", "") else ""
+            self.status.config(text=f"{t('oc_ready')}[{self.be.label}{gn}] {t('oc_status')}: {txt}", fg=C["green"])
+        g = d["gpus"][0] if d["gpus"] else {}
+        st = d.get("stats", {})
+        self.live.config(text=(
+            f"{t('oc_live')}: {fv(g.get('temp'), '{:.0f}', ' C')}  "
+            f"{fv(g.get('power'), '{:.0f}', ' W')}"
+            + (f" / {g['limit']:.0f} W" if g.get("limit") else "") + "\n"
+            f"{t('clock_core')}: {fv(g.get('core'), '{:.0f}', ' MHz')}  "
+            f"{t('clock_mem')}: {fv(g.get('mem'), '{:.0f}', ' MHz')}\n"
+            f"{t('fan')}: {fv(g.get('fan'), '{:.0f}', ' %')}  "
+            f"{t('stat_temp')}: {frange(st.get('g0_temp'), ' C')}"))
+        fans = d.get("sens", {}).get("fans") or []
+        self.fans.config(text="\n".join(f"{n[:30]:<30} {v:6.0f} RPM" for n, v in fans[:10]) or t("none"))
+
+
+class ScoreBar(Bar):
+    """Barra di avanzamento dove 'piu' alto' significa 'meglio'."""
+
+    def set(self, p):
+        self.p = p
+        self.delete("all")
+        w = self.winfo_width()
+        self.create_rectangle(0, 2, w, 8, fill=C["line"], outline="")
+        self.create_rectangle(0, 2, w * clamp(p, 0, 100) / 100, 8,
+                              fill=C["green"] if p >= 70 else C["amber"] if p >= 35 else C["red"], outline="")
+
+
+class ScrollFrame(tk.Frame):
+    """Contenitore verticale con barra di scorrimento e rotellina del mouse."""
+
+    def __init__(self, master):
+        super().__init__(master, bg=C["bg"])
+        self.cv = tk.Canvas(self, bg=C["bg"], highlightthickness=0)
+        sb = tk.Scrollbar(self, orient="vertical", command=self.cv.yview)
+        self.cv.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        self.cv.pack(side="left", fill="both", expand=True)
+        self.inner = tk.Frame(self.cv, bg=C["bg"])
+        self.win = self.cv.create_window((0, 0), window=self.inner, anchor="nw")
+        self.inner.bind("<Configure>", lambda e: self.cv.configure(scrollregion=self.cv.bbox("all")))
+        self.cv.bind("<Configure>", lambda e: self.cv.itemconfigure(self.win, width=e.width))
+        self.cv.bind_all("<MouseWheel>", self._wheel, add="+")
+
+    def _wheel(self, e):
+        # attivo solo quando questa pagina e' visibile e il contenuto e' piu' alto della finestra
+        if self.winfo_ismapped() and self.inner.winfo_reqheight() > self.cv.winfo_height():
+            self.cv.yview_scroll(int(-e.delta / 120), "units")
+
+
+def tweak_tags(tw):
+    tags = [t("opt_tag_admin")] if tw.admin else []
+    if tw.reboot:
+        tags.append(t("opt_tag_reboot"))
+    if tw.logout:
+        tags.append(t("opt_tag_logout"))
+    if tw.risk == "med":
+        tags.append(t("opt_tag_med"))
+    return "  ".join(f"[{x}]" for x in tags)
+
+
+class OptPage(tk.Frame):
+    """Ottimizzazione di Windows per le prestazioni: automatica con un clic oppure voce per voce."""
+
+    def __init__(self, master, app):
+        super().__init__(master, bg=C["bg"])
+        self.app, self.eng = app, app.opt
+        self.vars, self.tags = {}, []
+        self.need_scan, self.scanning, self.busy, self._lang = True, False, False, LANG
+        sf = ScrollFrame(self)
+        sf.pack(fill="both", expand=True)
+        body = sf.inner
+
+        # ---- ottimizzazione automatica
+        card = Card(body, "opt_auto_title")
+        card.pack(fill="x", padx=4, pady=4)
+        lbl(card, "opt_auto_desc", fg=C["dim"], wraplength=980, justify="left").pack(anchor="w", padx=10, pady=(0, 8))
+        row = tk.Frame(card, bg=C["panel"])
+        row.pack(fill="x", padx=10, pady=(0, 6))
+        self.b_auto = Btn(row, "opt_auto_btn", command=self.auto, accent=C["green"])
+        self.b_auto.config(font=("Segoe UI Semibold", 13), padx=28, pady=12)
+        self.b_auto.set_active(True)   # pulsante pieno, in evidenza
+        self.b_auto.pack(side="left")
+        Btn(row, "opt_restore", command=self.restore_all, accent=C["amber"]).pack(side="left", padx=10)
+        Btn(row, "opt_scan", command=self.rescan).pack(side="left")
+        sc = tk.Frame(card, bg=C["panel"])
+        sc.pack(fill="x", padx=10, pady=(4, 2))
+        lbl(sc, "opt_score", fg=C["dim"]).pack(side="left")
+        self.score = tk.Label(sc, text="--", bg=C["panel"], fg=C["text"], font=F_MONO)
+        self.score.pack(side="right")
+        self.bar = ScoreBar(card)
+        self.bar.pack(fill="x", padx=10, pady=(0, 4))
+        self.status = tk.Label(card, text="", bg=C["panel"], fg=C["amber"], font=F_SMALL,
+                               wraplength=980, justify="left")
+        self.status.pack(anchor="w", padx=10, pady=(0, 8))
+        if not IS_WIN:
+            lbl(card, "opt_not_win", fg=C["red"]).pack(anchor="w", padx=10, pady=(0, 8))
+        elif not is_admin():
+            lbl(card, "opt_admin_note", fg=C["dim"]).pack(anchor="w", padx=10, pady=(0, 8))
+
+        # ---- impostazioni singole
+        for group, key in (("power", "opt_g_power"), ("gaming", "opt_g_gaming"), ("visual", "opt_g_visual")):
+            c = Card(body, key)
+            c.pack(fill="x", padx=4, pady=4)
+            for tw in self.eng.tweaks:
+                if tw.group == group:
+                    self._row(c, tw)
+            tk.Frame(c, bg=C["panel"], height=6).pack()
+
+        # ---- app all'avvio
+        sc_ = Card(body, "opt_g_startup")
+        sc_.pack(fill="x", padx=4, pady=4)
+        lbl(sc_, "opt_startup_note", fg=C["dim"], wraplength=980, justify="left").pack(anchor="w", padx=10)
+        self.su_box = tk.Frame(sc_, bg=C["panel"])
+        self.su_box.pack(fill="x", padx=10, pady=(4, 8))
+
+        # ---- pulizia e memoria
+        cc = Card(body, "opt_g_clean")
+        cc.pack(fill="x", padx=4, pady=4)
+        for kind in ("temp", "recycle", "dns", "ram"):
+            r = tk.Frame(cc, bg=C["panel"])
+            r.pack(fill="x", padx=10, pady=3)
+            Btn(r, "opt_clean_" + kind, command=lambda k=kind: self.clean(k)).pack(side="left")
+            lbl(r, f"opt_clean_{kind}_d", fg=C["dim"], wraplength=760, justify="left").pack(side="left", padx=10)
+        tk.Frame(cc, bg=C["panel"], height=6).pack()
+
+    # ---- costruzione righe
+    def _row(self, parent, tw):
+        var = tk.BooleanVar(value=False)
+        self.vars[tw.id] = var
+        top = tk.Frame(parent, bg=C["panel"])
+        top.pack(fill="x", padx=10, pady=(5, 0))
+        cb = tk.Checkbutton(top, text=t("opt_t_" + tw.id), variable=var, command=lambda tw=tw: self.toggle(tw),
+                            bg=C["panel"], fg=C["text"], selectcolor=C["panel2"], activebackground=C["panel"],
+                            activeforeground=C["text"], font=F_BTN, highlightthickness=0, bd=0, anchor="w")
+        cb.pack(side="left")
+        REG.append((cb, "opt_t_" + tw.id))
+        tag = tk.Label(top, text=tweak_tags(tw), bg=C["panel"], font=F_SMALL,
+                       fg=C["amber"] if tw.risk == "med" else C["dim"])
+        tag.pack(side="left", padx=8)
+        self.tags.append((tag, tw))
+        lbl(parent, "opt_d_" + tw.id, fg=C["dim"], wraplength=960, justify="left").pack(anchor="w", padx=34)
+
+    def _retag(self):
+        self._lang = LANG
+        for tag, tw in self.tags:
+            tag.config(text=tweak_tags(tw))
+        self._startup(getattr(self, "su_items", None))
+
+    # ---- stato
+    def rescan(self):
+        self.need_scan = True
+
+    def _scan(self):
+        return {tw.id: self.eng.state(tw) for tw in self.eng.tweaks}, startup_list()
+
+    def _scanned(self, res):
+        self.scanning = False
+        if not isinstance(res, tuple):
+            return
+        states, items = res
+        for tid, st in states.items():
+            if tid in self.vars and st is not None:
+                self.vars[tid].set(bool(st))
+        known = [s for s in states.values() if s is not None]
+        on = sum(1 for s in known if s)
+        pct = 100 * on / len(known) if known else 0
+        self.score.config(text=f"{on} / {len(known)}" if known else t("none"))
+        self.bar.set(pct)
+        self._startup(items)
+
+    def _startup(self, items):
+        self.su_items = items
+        for w in self.su_box.winfo_children():
+            w.destroy()
+        if not items:
+            tk.Label(self.su_box, text=t("opt_startup_empty"), bg=C["panel"], fg=C["dim"],
+                     font=F_SMALL).pack(anchor="w")
+            return
+        for it in items[:14]:
+            var = tk.BooleanVar(value=it["enabled"])
+            tag = "  [ADMIN]" if it["hive"] == "HKLM" and not is_admin() else ""
+            cmd = it["cmd"] if len(it["cmd"]) <= 70 else it["cmd"][:67] + "..."
+            r = tk.Frame(self.su_box, bg=C["panel"])
+            r.pack(fill="x", pady=1)
+            tk.Checkbutton(r, text=it["name"], variable=var, bg=C["panel"], fg=C["text"], selectcolor=C["panel2"],
+                           activebackground=C["panel"], activeforeground=C["text"], font=F_BTN,
+                           highlightthickness=0, bd=0, anchor="w",
+                           command=lambda it=it, var=var: self._toggle_startup(it, var)).pack(side="left")
+            tk.Label(r, text=f"{cmd}{tag}", bg=C["panel"], fg=C["dim"], font=F_SMALL).pack(side="left", padx=8)
+        if len(items) > 14:
+            tk.Label(self.su_box, text=t("opt_startup_more") + str(len(items) - 14), bg=C["panel"],
+                     fg=C["dim"], font=F_SMALL).pack(anchor="w")
+
+    def _toggle_startup(self, it, var):
+        err = startup_set(it["hive"], it["name"], var.get())
+        if err:
+            var.set(not var.get())
+            messagebox.showwarning(APP_NAME, t("opt_err") + err)
+        else:
+            it["enabled"] = var.get()
+
+    def _set_busy(self, on, text=None):
+        self.busy = on
+        self.status.config(text=(text or t("opt_working")) if on else (text or ""), fg=C["amber"])
+
+    def _fail(self, err):
+        self._set_busy(False)
+        messagebox.showwarning(APP_NAME, t("opt_err") + (str(err) or "?"))
+
+    def refresh(self, d, h):
+        if self._lang != LANG:
+            self._retag()
+        if self.need_scan and not self.scanning and IS_WIN:
+            self.need_scan, self.scanning = False, True
+            bg(self, self._scan, self._scanned)
+
+    # ---- singola impostazione
+    def toggle(self, tw):
+        var = self.vars[tw.id]
+        want = var.get()
+        if self.busy or not IS_WIN:
+            var.set(not want)
+            return
+        if tw.admin and not is_admin():
+            var.set(not want)
+            messagebox.showwarning(APP_NAME, t("opt_need_admin"))
+            return
+        if want and tw.risk == "med" and not messagebox.askokcancel(
+                APP_NAME, t("opt_t_" + tw.id) + "\n\n" + t("opt_d_" + tw.id) + "\n\n" + t("opt_confirm_med")):
+            var.set(False)
+            return
+        self._set_busy(True)
+        bg(self, lambda: self.eng.apply(tw) if want else self.eng.revert(tw),
+           lambda res, tw=tw, want=want: self._toggled(tw, want, res))
+
+    def _toggled(self, tw, want, res):
+        if isinstance(res, Exception) or res:
+            self.vars[tw.id].set(not want)
+            self._fail(res)
+        else:
+            self._set_busy(False, t("opt_done"))
+            if tw.reboot:
+                messagebox.showinfo(APP_NAME, t("opt_reboot"))
+            elif tw.logout:
+                messagebox.showinfo(APP_NAME, t("opt_logout"))
+        self.rescan()
+
+    # ---- automatica
+    def auto(self):
+        if self.busy or not IS_WIN:
+            return
+        self._set_busy(True)
+        bg(self, self.eng.auto_plan, self._auto_confirm)
+
+    def _auto_confirm(self, plan):
+        self._set_busy(False)
+        if not isinstance(plan, tuple):
+            self._fail(plan)
+            return
+        todo, already, skipped = plan
+        if not todo:
+            messagebox.showinfo(APP_NAME, t("opt_auto_none") + "\n\n" + t("opt_clean_temp") + "?")
+        lines = [t("opt_auto_confirm")] + [f"  - {t('opt_t_' + tw.id)}" for tw in todo] + \
+                [f"  - {t('opt_clean_temp')}"]
+        if already:
+            lines += ["", t("opt_auto_already")] + [f"  - {t('opt_t_' + tw.id)}" for tw in already]
+        if skipped:
+            lines += ["", t("opt_auto_skipped")] + [f"  - {t('opt_t_' + tw.id)} ({t(why)})" for tw, why in skipped]
+        if not messagebox.askokcancel(APP_NAME, "\n".join(lines) + "\n\n" + t("opt_auto_ask")):
+            return
+        self._set_busy(True)
+        bg(self, lambda: self.eng.auto_run(todo), self._auto_done)
+
+    def _auto_done(self, res):
+        self.rescan()
+        if not isinstance(res, dict):
+            self._fail(res)
+            return
+        self._set_busy(False, t("opt_done"))
+        lines = []
+        if res["ok"]:
+            lines += [t("opt_r_ok") + ":"] + [f"  - {t('opt_t_' + tw.id)}" for tw in res["ok"]]
+        if res["fail"]:
+            lines += [t("opt_r_fail") + ":"] + [f"  - {t('opt_t_' + tw.id)}: {err}" for tw, err in res["fail"]]
+        lines.append(f"{t('opt_r_temp')}: {fbytes(res['freed'])}")
+        (messagebox.showwarning if res["fail"] else messagebox.showinfo)(APP_NAME, t("opt_report") + "\n\n" +
+                                                                         "\n".join(lines))
+
+    def restore_all(self):
+        if self.busy or not IS_WIN:
+            return
+        if not self.eng.backup:
+            messagebox.showinfo(APP_NAME, t("opt_restore_none"))
+            return
+        if not messagebox.askokcancel(APP_NAME, t("opt_restore_confirm")):
+            return
+        self._set_busy(True)
+        bg(self, self.eng.restore_all, self._restored)
+
+    def _restored(self, res):
+        self.rescan()
+        if not isinstance(res, tuple):
+            self._fail(res)
+            return
+        _n, errs = res
+        self._set_busy(False, t("opt_done"))
+        if errs:
+            messagebox.showwarning(APP_NAME, t("opt_err") + "\n".join(errs))
+        else:
+            messagebox.showinfo(APP_NAME, t("opt_restore_done"))
+
+    # ---- pulizia
+    def clean(self, kind):
+        if self.busy or not IS_WIN:
+            return
+        if kind == "recycle" and not messagebox.askokcancel(APP_NAME, t("opt_recycle_confirm")):
+            return
+        self._set_busy(True)
+        fn = {"temp": clean_temp, "recycle": empty_recycle, "dns": flush_dns, "ram": trim_ram}[kind]
+        bg(self, fn, lambda res, kind=kind: self._cleaned(kind, res))
+
+    def _cleaned(self, kind, res):
+        if isinstance(res, Exception) or (isinstance(res, str) and res):
+            self._fail(res)
+            return
+        text = t("opt_done")
+        if kind == "temp":
+            text = f"{t('opt_clean_temp')}: {fbytes(res)} {t('opt_freed')}"
+        elif kind == "ram":
+            text = f"{t('opt_clean_ram')}: {fbytes(res[0])} {t('opt_freed')} ({res[1]})"
+        self._set_busy(False, text)
+
+
+# ------------------------------------------------------------------ overlay
+class Overlay(tk.Toplevel):
+    def __init__(self, app):
+        super().__init__(app)
+        self.app = app
+        self.overrideredirect(True)
+        self.attributes("-topmost", True)
+        self.attributes("-alpha", 0.85)
+        self.configure(bg=C["bg"], highlightbackground=C["cyan"], highlightthickness=1)
+        self.label = tk.Label(self, text="...", bg=C["bg"], fg=C["cyan"], font=("Consolas", 12, "bold"),
+                              justify="left", anchor="w", padx=10, pady=6)
+        self.label.pack()
+        self.geometry("+20+20")
+        for w in (self, self.label):
+            w.bind("<ButtonPress-1>", self._start)
+            w.bind("<B1-Motion>", self._move)
+            w.bind("<Button-3>", lambda e: app.toggle_overlay())
+
+    def _start(self, e):
+        self._dx, self._dy = e.x_root - self.winfo_x(), e.y_root - self.winfo_y()
+
+    def _move(self, e):
+        self.geometry(f"+{e.x_root - self._dx}+{e.y_root - self._dy}")
+
+    def update_text(self, d):
+        lines = []
+        f = d["fps"]
+        if f.get("fps"):
+            lines.append(f"FPS {f['fps']:.0f}" + (f"  (1% {f['low']:.0f})" if f.get("low") else ""))
+        c = d["cpu"]
+        lines.append(f"CPU {c['pct']:3.0f}%" + (f"  {c['temp']:.0f}C" if c["temp"] else "") +
+                     (f"  {c['freq'] / 1000:.1f}GHz" if c["freq"] else ""))
+        if d["gpus"]:
+            g = d["gpus"][0]
+            lines.append(f"GPU {g.get('util') or 0:3.0f}%" + (f"  {g['temp']:.0f}C" if g.get("temp") else "") +
+                         (f"  {g['power']:.0f}W" if g.get("power") else "") +
+                         (f"  {g['fan']:.0f}%fan" if g.get("fan") is not None else ""))
+        r = d["ram"]
+        lines.append(f"RAM {r['used'] / 2 ** 30:.1f}/{r['total'] / 2 ** 30:.0f} GB")
+        self.label.config(text="\n".join(lines))
+
+
+# ------------------------------------------------------------------ applicazione
+class App(tk.Tk):
+    def __init__(self):
+        global LANG
+        super().__init__()
+        self.settings = load_settings()
+        LANG = self.settings.get("lang") or default_lang()
+        self.title(f"{APP_NAME} {APP_VERSION}")
+        geo = str(self.settings.get("geometry") or "")
+        self.geometry(geo if re.fullmatch(r"\d+x\d+(\+-?\d+\+-?\d+)?", geo) else "1200x880")
+        self.minsize(1100, 740)
+        self.configure(bg=C["bg"])
+        dark_titlebar(self)
+        self._set_icon()
+        self.opt = OptEngine(self.settings)
+        # overclock / ventole
+        nv = Nvml()
+        if nv.load():
+            self.be = nv
+        else:
+            amd = AmdOd8()
+            if amd.load():
+                self.be = amd
+            else:
+                self.be = nv
+                nv.err = f"NVIDIA: {nv.err} | AMD: {amd.err}"
+        self.fan_mode, self.fan_manual, self.curve = "auto", 50, FanCurve()
+        self.last_fan, self.fan_err, self.oc_dirty, self.crit_done = None, "", False, False
+        self.mon = Monitor()
+        self.mon.start()
+        self.overlay = None
+        self._build()
+        self.protocol("WM_DELETE_WINDOW", self._close)
+        self.show("dash")
+        self.after(800, self.tick)
+
+    def _set_icon(self):
+        try:
+            ico = resource_path("powercontrol.ico")
+            if IS_WIN and ico:
+                self.iconbitmap(default=ico)
+            else:
+                self.icon_img = make_logo(64)
+                if self.icon_img:
+                    self.iconphoto(True, self.icon_img)
+        except tk.TclError:
+            pass
+
+    def report_callback_exception(self, exc, val, tb):   # errori dell'interfaccia nel file di log
+        log_exc("".join(traceback.format_exception(exc, val, tb)))
+
+    def _build(self):
+        head = tk.Frame(self, bg=C["bg"])
+        head.pack(fill="x", padx=14, pady=(12, 4))
+        self.logo_img = make_logo(56)
+        if self.logo_img:
+            tk.Label(head, image=self.logo_img, bg=C["bg"]).pack(side="left", padx=(0, 10))
+        tk.Label(head, text="POWER", fg=C["cyan"], bg=C["bg"], font=("Bahnschrift SemiBold", 22)).pack(side="left")
+        tk.Label(head, text="CONTROL", fg=C["text"], bg=C["bg"], font=("Bahnschrift Light", 22)).pack(side="left")
+        lbl(head, "app_sub", bg=C["bg"], fg=C["dim"]).pack(side="left", padx=14, pady=(10, 0))
+        self.b_en = Btn(head, text="EN", command=lambda: self.set_lang("en"))
+        self.b_it = Btn(head, text="IT", command=lambda: self.set_lang("it"))
+        self.b_en.pack(side="right", padx=2)
+        self.b_it.pack(side="right", padx=2)
+        self.b_rec = Btn(head, "rec", command=self.toggle_rec, accent=C["red"])
+        self.b_rec.pack(side="right", padx=(2, 12))
+        self.b_ov = Btn(head, "overlay", command=self.toggle_overlay, accent=C["violet"])
+        self.b_ov.pack(side="right", padx=2)
+        if IS_WIN:
+            if is_admin():
+                lbl(head, "admin_ok", bg=C["bg"], fg=C["green"], font=F_BTN).pack(side="right", padx=10)
+            else:
+                Btn(head, "admin", command=self.relaunch_admin, accent=C["amber"]).pack(side="right", padx=10)
+        self.alert = tk.Label(head, text="", bg=C["bg"], fg=C["red"], font=F_BTN)
+        self.alert.pack(side="right", padx=10)
+        tk.Frame(self, bg=C["cyan"], height=2).pack(fill="x", padx=14)
+
+        navf = tk.Frame(self, bg=C["bg"])
+        navf.pack(fill="x", padx=10, pady=8)
+        self.body = tk.Frame(self, bg=C["bg"])
+        self.body.pack(fill="both", expand=True, padx=10, pady=(0, 10))
+        self.pages = {"dash": DashboardPage(self.body), "cpu": CpuPage(self.body), "gpu": GpuPage(self.body),
+                      "ram": RamPage(self.body), "io": IoPage(self.body), "fps": FpsPage(self.body, self.mon),
+                      "sens": SensorsPage(self.body, self.mon), "opt": OptPage(self.body, self),
+                      "oc": OcPage(self.body, self)}
+        self.nav, self.cur = {}, None
+        for k in self.pages:
+            b = Btn(navf, "nav_" + k, command=lambda k=k: self.show(k),
+                    accent=C["amber"] if k == "oc" else C["green"] if k == "opt" else None)
+            b.pack(side="left", padx=3)
+            self.nav[k] = b
+        for i, k in enumerate(list(self.pages)[:9], 1):   # Ctrl+1 ... Ctrl+9
+            self.bind(f"<Control-Key-{i}>", lambda e, k=k: self.show(k))
+        self._paint_lang()
+
+    def show(self, key):
+        if self.cur:
+            self.pages[self.cur].pack_forget()
+            self.nav[self.cur].set_active(False)
+        self.cur = key
+        self.pages[key].pack(fill="both", expand=True)
+        self.nav[key].set_active(True)
+        d, h = self.mon.snapshot
+        if d:
+            self.pages[key].refresh(d, h)
+
+    def _paint_lang(self):
+        self.b_it.set_active(LANG == "it")
+        self.b_en.set_active(LANG == "en")
+
+    def set_lang(self, lang):
+        global LANG
+        LANG = lang
+        self.settings["lang"] = lang
+        save_settings(self.settings)
+        retranslate()
+        self._paint_lang()
+        d, h = self.mon.snapshot
+        if d:
+            self.pages[self.cur].refresh(d, h)
+
+    def toggle_rec(self):
+        if self.mon.recording:
+            path = self.mon.stop_rec()
+            self.b_rec.set_active(False)
+            messagebox.showinfo(APP_NAME, t("rec_saved") + path)
+        else:
+            try:
+                self.mon.start_rec()
+                self.b_rec.set_active(True)
+            except OSError as e:
+                messagebox.showerror(APP_NAME, str(e))
+
+    def toggle_overlay(self):
+        if self.overlay:
+            self.overlay.destroy()
+            self.overlay = None
+            self.b_ov.set_active(False)
+        else:
+            self.overlay = Overlay(self)
+            self.b_ov.set_active(True)
+
+    def relaunch_admin(self):
+        msg = ("Chiudi PowerControl, fai clic destro sul programma e scegli "
+               "'Esegui come amministratore'."
+               if LANG == "it" else
+               "Close PowerControl, right-click the program and choose 'Run as administrator'.")
+        messagebox.showinfo(APP_NAME, msg)
+
+    # ---- ventole / overclock
+    def set_fan_mode(self, mode, manual, points, errs):
+        """Imposta la modalita' ventola (auto / manual / curve). Aggiunge eventuali errori a errs."""
+        self.fan_err = ""
+        self.fan_manual, self.curve, self.last_fan = int(manual), FanCurve(points), None
+        if mode == "auto" or not self.be.ready:
+            self.fan_mode = "auto"
+            errs.append(self.be.fan_auto() if self.be.ready else "")
+        elif not self.be.software_fan:  # AMD: la curva e' eseguita dal firmware della scheda
+            errs.append(self.be.apply_fan(mode, manual, points))
+            self.fan_mode = "auto"      # nessun controllo software da fare
+        else:
+            self.fan_mode = mode
+            if mode == "manual":  # applicazione immediata (con i minimi di sicurezza)
+                g = self.mon.snapshot[0].get("gpus") if self.mon.snapshot[0] else None
+                temp = (g[0].get("temp") if g and g[0].get("vendor") == "nvidia" else None) or 0
+                want = safe_fan(temp, manual)
+                err = self.be.set_fan(want)
+                errs.append(err)
+                if err:
+                    self.fan_mode = "auto"
+                else:
+                    self.last_fan = want
+
+    def fan_step(self, d):
+        """Chiamata ogni secondo: aggiorna la velocita' ventola in modalita' manuale / curva."""
+        if self.fan_mode == "auto" or not self.be.ready or not self.be.software_fan:
+            return
+        g = d["gpus"][0] if d["gpus"] else {}
+        temp = g.get("temp") if g.get("vendor") == "nvidia" else None
+        if temp is None:  # senza temperatura non si pilota la ventola: torna al driver
+            self.fan_err = "no GPU temperature"
+            self.fan_mode, self.last_fan = "auto", None
+            self.be.fan_auto()
+            return
+        want = self.curve.target(temp) if self.fan_mode == "curve" else self.fan_manual
+        want = safe_fan(temp, want)
+        if self.fan_mode == "curve" and self.last_fan is not None and want < self.last_fan:
+            want = max(want, self.last_fan - 3)  # discesa graduale, niente continui saliscendi
+        if self.last_fan is None or abs(want - self.last_fan) >= 2 or (want == 100 and self.last_fan != 100):
+            err = self.be.set_fan(want)
+            if err:
+                self.fan_err = err
+                self.fan_mode, self.last_fan = "auto", None
+                self.be.fan_auto()
+            else:
+                self.last_fan = want
+
+    def reset_hw(self):
+        """Riporta tutto ai valori di fabbrica. Restituisce la lista degli errori."""
+        errs = []
+        self.fan_mode, self.last_fan, self.fan_err = "auto", None, ""
+        if self.be.ready:
+            errs += self.be.reset_all()
+        if self.oc_dirty and IS_WIN and self.settings.get("oc", {}).get("cpu_max", 100) < 100:
+            errs.append(set_cpu_max_state(100))
+            self.settings.setdefault("oc", {})["cpu_max"] = 100
+        self.oc_dirty = False
+        return [e for e in errs if e]
+
+    def tick(self):
+        try:
+            d, h = self.mon.snapshot
+            if d:
+                self.pages[self.cur].refresh(d, h)
+                if self.overlay:
+                    self.overlay.update_text(d)
+                warn = []
+                if d["cpu"]["temp"] and d["cpu"]["temp"] >= CPU_TEMP_WARN:
+                    warn.append(t("alert_cpu"))
+                if any(g.get("temp") and g["temp"] >= GPU_TEMP_WARN for g in d["gpus"]):
+                    warn.append(t("alert_gpu"))
+                g0 = d["gpus"][0] if d["gpus"] else {}
+                temp0 = g0.get("temp")
+                # protezione: temperatura critica con overclock attivo -> valori di fabbrica
+                if self.oc_dirty and temp0 and temp0 >= GPU_TEMP_CRIT and not self.crit_done and self.be.ready:
+                    self.crit_done = True
+                    self.be.emergency()
+                    if self.be.software_fan:
+                        self.fan_mode, self.last_fan = "curve", 100
+                    warn.append(t("alert_crit"))
+                elif self.crit_done and temp0 and temp0 < 80:
+                    self.crit_done = False
+                if self.crit_done:
+                    warn.append(t("alert_crit"))
+                self.alert.config(text="  |  ".join(dict.fromkeys(warn)))
+                self.fan_step(d)
+        except Exception:  # noqa: BLE001
+            log_exc()
+        finally:
+            self.after(1000, self.tick)
+
+    def _close(self):
+        try:
+            if self.state() == "normal":
+                self.settings["geometry"] = self.geometry()
+            save_settings(self.settings)
+        except tk.TclError:
+            pass
+        self.mon.running = False
+        self.mon.fps.stop()
+        self.mon.stop_rec()
+        try:
+            if self.be.ready and (self.oc_dirty or self.fan_mode != "auto") and \
+                    self.pages["oc"].v_rexit.get():
+                self.reset_hw()
+        except Exception:  # noqa: BLE001
+            log_exc()
+        self.destroy()
+
+
+if __name__ == "__main__":
+    if "--help" in sys.argv or "-h" in sys.argv:
+        print(__doc__)
+        sys.exit(0)
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except Exception:  # noqa: BLE001
+        pass
+    sys.excepthook = lambda *a: log_exc("".join(traceback.format_exception(*a)))
+    threading.excepthook = lambda a: log_exc("".join(traceback.format_exception(a.exc_type, a.exc_value, a.exc_traceback)))
+    App().mainloop()
